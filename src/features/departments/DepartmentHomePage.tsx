@@ -6,6 +6,7 @@ import { DepartmentNav } from '@/components/ui/DepartmentNav';
 import { DepartmentNotFound } from '@/components/ui/DepartmentNotFound';
 import { TimetableDetailsModal } from '@/features/timetables/TimetableDetailsModal';
 import { DepartmentPresetLibrary } from '@/features/departments/DepartmentPresetLibrary';
+import { DepartmentSetupWizard } from '@/features/departments/DepartmentSetupWizard';
 import { useEditorStore } from '@/state/stores/editor-store';
 import { selectTimetablesForDepartment, useWorkspaceStore } from '@/state/stores/workspace-store';
 import type { Timetable } from '@/domain/models';
@@ -115,6 +116,8 @@ export function DepartmentHomePage() {
         <Card><div><p className="text-xl font-bold text-ink">{subjectsCount}</p><p className="text-xs text-body-gray">Subjects</p></div></Card>
         <Card><div><p className="text-xl font-bold text-ink">{facultyCount}</p><p className="text-xs text-body-gray">Faculty</p></div></Card>
       </div>
+
+      <DepartmentSetupWizard departmentId={departmentId} />
 
       <Card
         title="Timetable library"

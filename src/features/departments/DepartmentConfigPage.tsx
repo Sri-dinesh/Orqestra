@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Lock } from 'lucide-react';
+import { Lock, FileSpreadsheet } from 'lucide-react';
 import { Badge, Button, Card, EditModal, Field, Input, PageHeader } from '@/components/ui/primitives';
 import { useEditorStore } from '@/state/stores/editor-store';
 import { useWorkspaceStore } from '@/state/stores/workspace-store';
@@ -11,6 +11,7 @@ import { DepartmentNav } from '@/components/ui/DepartmentNav';
 import { PeriodTimingsModal } from '@/components/ui/PeriodTimingsModal';
 import { DepartmentNotFound } from '@/components/ui/DepartmentNotFound';
 import { BreaksCard } from '@/components/ui/BreaksCard';
+import { BulkImportModal } from '@/components/ui/BulkImportModal';
 import { getDepartmentBreaks } from '@/domain/scheduler/grid-layout';
 
 export function DepartmentConfigPage() {
@@ -48,6 +49,27 @@ export function DepartmentConfigPage() {
   const [editingDepartment, setEditingDepartment] = useState(false);
   const [departmentEditForm, setDepartmentEditForm] = useState({ code: '', name: '' });
   const [timingsModalOpen, setTimingsModalOpen] = useState(false);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+
+  const handleBulkImportSections = (items: any[]) => {
+    if (!department) return;
+    let imported = 0;
+    for (const item of items) {
+      if (sections.some((s) => s.name.toLowerCase() === item.name.toLowerCase())) continue;
+      state.addSection({
+        departmentId: department.id,
+        name: item.name,
+        year: item.year,
+        semester: item.semester,
+        studentCount: item.studentCount,
+        roomNo: item.roomNo,
+        classAdvisor: item.classAdvisor,
+        subjectRequirements: [],
+      });
+      imported++;
+    }
+    showToast('success', `Imported ${imported} section(s).`);
+  };
 
   useEffect(() => {
     if (departmentId && state.activeDepartmentId !== departmentId) {
@@ -261,7 +283,22 @@ export function DepartmentConfigPage() {
 
         <BreaksCard department={department} readOnly={isReadOnly} />
 
-        <Card title={`Sections (${sections.length})`}>
+        <Card
+          title={`Sections (${sections.length})`}
+          actions={
+            !isReadOnly && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setBulkImportOpen(true)}
+                className="inline-flex items-center gap-1.5"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-[#3b6fe0]" />
+                <span>Bulk Import (Excel/CSV)</span>
+              </Button>
+            )
+          }
+        >
           {!isReadOnly && (
             <form
               className="mb-5 grid gap-3 sm:grid-cols-2"
@@ -501,6 +538,14 @@ export function DepartmentConfigPage() {
         onSave={(nextTimings) => {
           state.updateDepartment(department.id, { periodTimings: nextTimings });
         }}
+      />
+
+      <BulkImportModal
+        isOpen={bulkImportOpen}
+        onClose={() => setBulkImportOpen(false)}
+        type="SECTIONS"
+        departmentId={department.id}
+        onImport={handleBulkImportSections}
       />
     </div>
   );

@@ -2,9 +2,9 @@
 
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Calendar, UserCheck, Grid3X3 } from 'lucide-react';
+import { Calendar, UserCheck, Grid3X3, Building2 } from 'lucide-react';
 
-export type TimetableViewType = 'section' | 'faculty' | 'master';
+export type TimetableViewType = 'section' | 'faculty' | 'room' | 'master';
 
 interface TimetableSegmentedTabsProps {
   departmentId: string;
@@ -29,6 +29,13 @@ export const TimetableSegmentedTabs: React.FC<TimetableSegmentedTabsProps> = ({
       to: `/departments/${departmentId}/faculty-timetable`,
       icon: UserCheck,
       title: 'View individual faculty schedules and meeting finder',
+    },
+    {
+      id: 'room' as const,
+      label: 'Room View',
+      to: `/departments/${departmentId}/room-timetable`,
+      icon: Building2,
+      title: 'View room and laboratory occupancy & utilization',
     },
     {
       id: 'master' as const,

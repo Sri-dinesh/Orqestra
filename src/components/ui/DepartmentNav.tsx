@@ -110,6 +110,11 @@ export const DepartmentNav: React.FC = () => {
       icon: UserCheck,
     },
     {
+      to: `/departments/${departmentId}/room-timetable`,
+      label: 'Room View',
+      icon: Building2,
+    },
+    {
       to: `/departments/${departmentId}/master-timetable`,
       label: 'Master Grid',
       icon: Grid3X3,

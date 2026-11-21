@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   FileText,
   FileSpreadsheet,
@@ -10,6 +10,7 @@ import {
   FileCode,
   CheckCircle2,
   BookOpen,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   exportTimetableAsPdf,
@@ -60,6 +61,21 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
   const [previewTab, setPreviewTab] = useState<'SHEET' | 'EXCEL' | 'WORD'>('SHEET');
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
 
+  // Institutional Customization States
+  const [affiliationText, setAffiliationText] = useState<string>(
+    'Affiliated to State University, Approved by AICTE, Accredited by NAAC',
+  );
+  const [paperSize, setPaperSize] = useState<'a4' | 'a3'>('a4');
+  const [customSignatories, setCustomSignatories] = useState<string>(
+    'HOD, CHIEF TIME TABLE COORDINATOR, DEAN (ACADEMIC AFFAIRS), PRINCIPAL',
+  );
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+
+  const parsedSignatories = useMemo(
+    () => customSignatories.split(',').map((s) => s.trim()).filter(Boolean),
+    [customSignatories],
+  );
+
   if (!isOpen) return null;
 
   const currentSection = sections.find((s) => s.id === selectedSectionId) ?? sections[0];
@@ -73,6 +89,11 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
     breaks,
     collegeDetails,
     sectionId: selectedSectionId || (sections[0]?.id ?? ''),
+    options: {
+      paperSize,
+      affiliationText,
+      signatories: parsedSignatories,
+    },
   };
 
   const { dayLabels, periodLabels, grid } = buildTimetableGrid(exportInput);
@@ -127,6 +148,11 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
         faculty,
         breaks,
         collegeDetails,
+        options: {
+          paperSize,
+          affiliationText,
+          signatories: parsedSignatories,
+        },
       });
       notifySuccess(`Department Booklet (${sections.length} sections) downloaded!`);
     } catch {
@@ -261,6 +287,21 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
               </button>
             </div>
 
+            {/* Notice Board Settings Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowSettingsDrawer((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-all cursor-pointer ${
+                showSettingsDrawer
+                  ? 'bg-blue-50 border-blue-300 text-blue-700'
+                  : 'bg-white border-[#e1e4e8] text-[#121417] hover:bg-black/5'
+              }`}
+              title="Customize affiliation and official signatories"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#3b6fe0]" />
+              <span className="hidden sm:inline">Notice Board Settings</span>
+            </button>
+
             <button
               type="button"
               onClick={onClose}
@@ -271,6 +312,51 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Notice Board Settings Drawer */}
+        {showSettingsDrawer && (
+          <div className="bg-[#f8f9fa] border-b border-[#e1e4e8] px-6 py-3.5 grid gap-4 sm:grid-cols-3 animate-in fade-in duration-100">
+            <div>
+              <label className="block text-[11px] font-bold text-[#121417] uppercase tracking-wide mb-1">
+                Accreditation &amp; Affiliation Line
+              </label>
+              <input
+                type="text"
+                value={affiliationText}
+                onChange={(e) => setAffiliationText(e.target.value)}
+                placeholder="e.g. Affiliated to Anna University, Approved by AICTE, NAAC A++"
+                className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#e1e4e8] bg-white text-[#121417] focus:outline-none focus:ring-1 focus:ring-[#3b6fe0]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-[#121417] uppercase tracking-wide mb-1">
+                Paper Format
+              </label>
+              <select
+                value={paperSize}
+                onChange={(e) => setPaperSize(e.target.value as 'a4' | 'a3')}
+                className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#e1e4e8] bg-white text-[#121417] focus:outline-none focus:ring-1 focus:ring-[#3b6fe0]"
+              >
+                <option value="a4">A4 Landscape (Standard Office &amp; Class)</option>
+                <option value="a3">A3 Landscape (Large Wall Notice Board)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-[#121417] uppercase tracking-wide mb-1">
+                Official Signatories (Comma-separated)
+              </label>
+              <input
+                type="text"
+                value={customSignatories}
+                onChange={(e) => setCustomSignatories(e.target.value)}
+                placeholder="e.g. Prepared By, Coordinator, HOD, Principal"
+                className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#e1e4e8] bg-white text-[#121417] focus:outline-none focus:ring-1 focus:ring-[#3b6fe0]"
+              />
+            </div>
+          </div>
+        )}
 
         {/* Success toast notification */}
         {downloadSuccess && (
@@ -298,6 +384,11 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
               <p className="text-sm font-semibold tracking-wide text-[#33383F] uppercase">
                 Department of {department.name}
               </p>
+              {affiliationText && (
+                <p className="text-[11px] text-[#555D67] italic tracking-wide">
+                  {affiliationText}
+                </p>
+              )}
               <h2 className="text-xs sm:text-sm font-bold text-[#3b6fe0] tracking-wider uppercase">
                 Class Timetable — {currentSection?.name ?? 'Section'}
               </h2>
@@ -486,17 +577,21 @@ export const ExportPreviewModal: React.FC<ExportPreviewModalProps> = ({
 
             {/* Official Signatories */}
             <div className="border border-[#333] rounded-lg overflow-hidden mb-4">
-              <div className="grid grid-cols-4 divide-x divide-[#333] text-center">
-                <div className="h-12 flex items-end justify-center pb-1 font-bold text-xs bg-white"></div>
-                <div className="h-12 flex items-end justify-center pb-1 font-bold text-xs bg-white"></div>
-                <div className="h-12 flex items-end justify-center pb-1 font-bold text-xs bg-white"></div>
-                <div className="h-12 flex items-end justify-center pb-1 font-bold text-xs bg-white"></div>
+              <div
+                className="grid divide-x divide-[#333] text-center"
+                style={{ gridTemplateColumns: `repeat(${parsedSignatories.length}, minmax(0, 1fr))` }}
+              >
+                {parsedSignatories.map((_, i) => (
+                  <div key={i} className="h-12 flex items-end justify-center pb-1 font-bold text-xs bg-white"></div>
+                ))}
               </div>
-              <div className="grid grid-cols-4 divide-x divide-[#333] bg-[#F0F3F6] border-t border-[#333] text-center py-1.5 font-bold text-[10.5px]">
-                <div>HOD</div>
-                <div>CHIEF TIME TABLE COORDINATOR</div>
-                <div>DEAN (ACADEMIC AFFAIRS)</div>
-                <div>PRINCIPAL</div>
+              <div
+                className="grid divide-x divide-[#333] bg-[#F0F3F6] border-t border-[#333] text-center py-1.5 font-bold text-[10.5px]"
+                style={{ gridTemplateColumns: `repeat(${parsedSignatories.length}, minmax(0, 1fr))` }}
+              >
+                {parsedSignatories.map((sig, i) => (
+                  <div key={i} className="truncate px-1">{sig}</div>
+                ))}
               </div>
             </div>
 

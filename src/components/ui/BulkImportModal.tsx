@@ -2,7 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Upload, Download, FileSpreadsheet, AlertCircle, CheckCircle2, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
-export type ImportType = 'FACULTY' | 'SUBJECTS' | 'ROOMS';
+export type ImportType = 'FACULTY' | 'SUBJECTS' | 'ROOMS' | 'SECTIONS';
 
 interface BulkImportModalProps {
   isOpen: boolean;
@@ -48,17 +48,27 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
               ['MLL', 'Machine Learning Laboratory', 'A8704', 'LAB', 2],
             ],
           }
-        : {
-            filename: 'rooms-import-template.xlsx',
-            headers: ['Room Code', 'Room Name', 'Capacity', 'Type (GENERAL/THEORY/LAB)'],
-            sampleData: [
-              ['LH-101', 'Lecture Hall 101', 60, 'GENERAL'],
-              ['LH-102', 'Lecture Hall 102', 60, 'THEORY'],
-              ['LAB-CN', 'Computer Networks Lab', 40, 'LAB'],
-              ['LAB-AI', 'Artificial Intelligence Lab', 35, 'LAB'],
-              ['LAB-HW', 'Hardware & IoT Lab', 35, 'LAB'],
-            ],
-          };
+        : type === 'SECTIONS'
+          ? {
+              filename: 'sections-import-template.xlsx',
+              headers: ['Section Name', 'Year', 'Semester', 'Student Count', 'Room No', 'Class Advisor'],
+              sampleData: [
+                ['CSE-A', 2, 3, 60, '1020', 'Dr. P. Vikram'],
+                ['CSE-B', 2, 3, 60, '1021', 'Prof. Ananya Rao'],
+                ['CSE-C', 3, 5, 60, '2015', 'Dr. Manisha Sharma'],
+              ],
+            }
+          : {
+              filename: 'rooms-import-template.xlsx',
+              headers: ['Room Code', 'Room Name', 'Capacity', 'Type (GENERAL/THEORY/LAB)'],
+              sampleData: [
+                ['LH-101', 'Lecture Hall 101', 60, 'GENERAL'],
+                ['LH-102', 'Lecture Hall 102', 60, 'THEORY'],
+                ['LAB-CN', 'Computer Networks Lab', 40, 'LAB'],
+                ['LAB-AI', 'Artificial Intelligence Lab', 35, 'LAB'],
+                ['LAB-HW', 'Hardware & IoT Lab', 35, 'LAB'],
+              ],
+            };
 
     const { filename, headers, sampleData } = template;
 
@@ -156,6 +166,41 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
               });
             }
           });
+        } else if (type === 'SECTIONS') {
+          // SECTIONS
+          const nameIdx = headerRow.findIndex((h) => h.includes('name') || h.includes('section'));
+          const yearIdx = headerRow.findIndex((h) => h.includes('year'));
+          const semIdx = headerRow.findIndex((h) => h.includes('sem'));
+          const capIdx = headerRow.findIndex((h) => h.includes('student') || h.includes('count') || h.includes('capacity') || h.includes('strength'));
+          const roomIdx = headerRow.findIndex((h) => h.includes('room'));
+          const advisorIdx = headerRow.findIndex((h) => h.includes('advisor') || h.includes('mentor') || h.includes('incharge'));
+
+          if (nameIdx === -1) {
+            setErrors(['Column "Section Name" is required in the header row.']);
+            return;
+          }
+
+          dataRows.forEach((row, i) => {
+            const rawName = String(row[nameIdx] ?? '').trim();
+            const rawYear = yearIdx !== -1 && row[yearIdx] !== undefined ? Number(row[yearIdx]) : 1;
+            const rawSem = semIdx !== -1 && row[semIdx] !== undefined ? Number(row[semIdx]) : 1;
+            const rawCount = capIdx !== -1 && row[capIdx] !== undefined ? Number(row[capIdx]) : 60;
+            const rawRoom = roomIdx !== -1 && row[roomIdx] ? String(row[roomIdx]).trim() : undefined;
+            const rawAdvisor = advisorIdx !== -1 && row[advisorIdx] ? String(row[advisorIdx]).trim() : undefined;
+
+            if (!rawName) {
+              validationErrors.push(`Row ${i + 2}: Section Name must not be empty.`);
+            } else {
+              validatedItems.push({
+                name: rawName,
+                year: Number.isFinite(rawYear) && rawYear > 0 ? rawYear : 1,
+                semester: Number.isFinite(rawSem) && rawSem > 0 ? rawSem : 1,
+                studentCount: Number.isFinite(rawCount) && rawCount >= 0 ? rawCount : 60,
+                roomNo: rawRoom,
+                classAdvisor: rawAdvisor,
+              });
+            }
+          });
         } else {
           // ROOMS
           const codeIdx = headerRow.findIndex((h) => h.includes('code') || h.includes('room') || h.includes('id') || h.includes('number'));
@@ -214,7 +259,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
             </span>
             <div>
               <h3 className="text-base font-bold text-[#121417]">
-                Bulk Import {type === 'FACULTY' ? 'Faculty' : type === 'SUBJECTS' ? 'Subjects' : 'Rooms & Labs'}
+                Bulk Import {type === 'FACULTY' ? 'Faculty' : type === 'SUBJECTS' ? 'Subjects' : type === 'SECTIONS' ? 'Sections' : 'Rooms & Labs'}
               </h3>
               <p className="text-xs text-[#5b616b]">
                 Upload CSV or Excel spreadsheets (.xlsx, .xls, .csv)
@@ -314,6 +359,15 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                           <th className="p-2 border-b border-[#e1e4e8]">Type</th>
                           <th className="p-2 border-b border-[#e1e4e8]">Periods/Wk</th>
                         </>
+                      ) : type === 'SECTIONS' ? (
+                        <>
+                          <th className="p-2 border-b border-[#e1e4e8]">Section Name</th>
+                          <th className="p-2 border-b border-[#e1e4e8]">Year</th>
+                          <th className="p-2 border-b border-[#e1e4e8]">Semester</th>
+                          <th className="p-2 border-b border-[#e1e4e8]">Students</th>
+                          <th className="p-2 border-b border-[#e1e4e8]">Room No</th>
+                          <th className="p-2 border-b border-[#e1e4e8]">Class Advisor</th>
+                        </>
                       ) : (
                         <>
                           <th className="p-2 border-b border-[#e1e4e8]">Room Code</th>
@@ -345,6 +399,15 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                               </span>
                             </td>
                             <td className="p-2 text-[#666]">{row.sessionsPerWeek}</td>
+                          </>
+                        ) : type === 'SECTIONS' ? (
+                          <>
+                            <td className="p-2 font-bold text-[#121417]">{row.name}</td>
+                            <td className="p-2 text-[#333]">Year {row.year}</td>
+                            <td className="p-2 text-[#666]">Sem {row.semester}</td>
+                            <td className="p-2 text-[#666]">{row.studentCount}</td>
+                            <td className="p-2 text-[#666]">{row.roomNo ?? '—'}</td>
+                            <td className="p-2 text-[#666]">{row.classAdvisor ?? '—'}</td>
                           </>
                         ) : (
                           <>

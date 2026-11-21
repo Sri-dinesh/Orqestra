@@ -236,6 +236,19 @@ export function TimetablePage() {
     [timetable, editService, config, editor.selectedEntryId],
   );
 
+  const draggedEntry = useMemo(
+    () => (editor.selectedEntryId ? timetable?.entries.find((e) => e.id === editor.selectedEntryId) : null),
+    [timetable, editor.selectedEntryId],
+  );
+  const draggedSubject = useMemo(
+    () => (draggedEntry ? subjects.find((s) => s.id === draggedEntry.subjectId) : null),
+    [subjects, draggedEntry],
+  );
+  const draggedFaculty = useMemo(
+    () => (draggedEntry ? faculty.find((f) => f.id === draggedEntry.facultyId) : null),
+    [faculty, draggedEntry],
+  );
+
   /** Subjects that this section is actually required to have (sensible add defaults). */
   const addableSubjects = useMemo(() => {
     if (!activeSectionId) return [];
@@ -1096,23 +1109,33 @@ export function TimetablePage() {
                     const filterRing = isFilterActive && isMatch && occupied ? 'ring-2 ring-[#3b6fe0] dark:ring-[#7aa2f7] shadow-sm z-10' : '';
                     const bg = !occupied
                       ? preview
-                        ? 'bg-danger-bg/60 hover:bg-danger-bg'
-                        : 'bg-[#ffffff] hover:bg-[#eef0f2]'
+                        ? 'bg-rose-50/90 dark:bg-rose-950/40 hover:bg-rose-100/90'
+                        : isDragging && !isOwnSlot
+                          ? 'bg-emerald-50/80 dark:bg-emerald-950/40 hover:bg-emerald-100/80'
+                          : 'bg-[#ffffff] hover:bg-[#eef0f2]'
                       : isConflict
                         ? 'bg-danger-bg'
-                        : cell.type === 'LAB'
-                          ? 'bg-[#e7e0fd]'
-                          : 'bg-[#dce4fd]';
+                        : isDragging && !isOwnSlot && !preview
+                          ? 'bg-sky-50/90 dark:bg-sky-950/40 hover:bg-sky-100/90'
+                          : isDragging && !isOwnSlot && preview
+                            ? 'bg-rose-50/80 dark:bg-rose-950/30'
+                            : cell.type === 'LAB'
+                              ? 'bg-[#e7e0fd]'
+                              : 'bg-[#dce4fd]';
                     const previewRing =
                       preview && !isOwnSlot
                         ? preview.kind === 'MOVE'
-                          ? 'ring-2 ring-danger/60'
-                          : 'ring-2 ring-[#d9a13a]/60'
+                          ? 'ring-2 ring-rose-500/80 shadow-xs'
+                          : 'ring-2 ring-[#d9a13a]/80 shadow-xs'
                         : '';
-                    // While dragging: green ring on every valid drop target
-                    // (blocked cells keep their red/amber preview ring).
+                    // While dragging: distinct aura on every valid drop target
+                    // (emerald ring on empty valid cells, sky ring on valid swap cells).
                     const dragRing =
-                      isDragging && !isOwnSlot && !preview ? 'ring-2 ring-success/70' : '';
+                      isDragging && !isOwnSlot && !preview
+                        ? occupied
+                          ? 'ring-2 ring-sky-500/90 shadow-sm'
+                          : 'ring-2 ring-emerald-500/90 shadow-sm'
+                        : '';
                     return (
                       <td
                         key={cell.periodIndex}
@@ -1190,6 +1213,17 @@ export function TimetablePage() {
                             </div>
                             <span className="block truncate text-[10px] text-[#5b616b]">{cell.facultyName}</span>
                             {cell.type === 'LAB' && <span className="block text-[10px] font-medium text-[#5b3fb8]">LAB (2p)</span>}
+                            {isDragging && !isOwnSlot && (
+                              preview ? (
+                                <span className="block mt-1 text-[9px] font-semibold text-rose-700 dark:text-rose-400 bg-rose-100/90 dark:bg-rose-900/60 px-1 py-0.5 rounded truncate">
+                                  ⚠️ Blocked swap
+                                </span>
+                              ) : (
+                                <span className="block mt-1 text-[9px] font-bold text-sky-700 dark:text-sky-300 bg-sky-100/90 dark:bg-sky-900/60 px-1 py-0.5 rounded truncate">
+                                  ⇄ Drop to swap
+                                </span>
+                              )
+                            )}
                           </button>
                         ) : occupied && cell.isContinuation ? (
                           <span className={`block p-1.5 text-[10px] text-[#5b616b] ${isFaculty ? 'cursor-default' : 'cursor-grab'}`}>
@@ -1204,8 +1238,10 @@ export function TimetablePage() {
                             type="button"
                             className={`h-12 w-full cursor-pointer rounded-md text-left text-[10px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-metric-blue ${
                               preview
-                                ? 'cursor-not-allowed text-danger/70'
-                                : 'text-[#5b616b]/50 hover:text-body-gray'
+                                ? 'cursor-not-allowed text-rose-600 dark:text-rose-400 font-medium'
+                                : isDragging
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-bold'
+                                  : 'text-[#5b616b]/50 hover:text-body-gray'
                             } ${editor.selectedEntryId ? 'p-1.5' : ''}`}
                             onClick={() => {
                               if (editor.selectedEntryId) moveSelectedTo(cell.dayIndex, cell.periodIndex);
@@ -1213,13 +1249,18 @@ export function TimetablePage() {
                             }}
                             aria-label={`Empty slot day ${cell.dayIndex + 1} ${gridColumnLabel(layout, cell.periodIndex)}`}
                           >
-                            {preview
-                              ? '✕ blocked'
-                              : isDragging
-                                ? '↓ drop here'
-                                : editor.selectedEntryId
-                                  ? '+ move here'
-                                  : '+ add session'}
+                            {preview ? (
+                              <span className="block truncate">✕ {preview.reason.replace(/_/g, ' ').toLowerCase()}</span>
+                            ) : isDragging ? (
+                              <span className="flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block animate-ping" />
+                                ↓ Drop to move
+                              </span>
+                            ) : editor.selectedEntryId ? (
+                              '+ move here'
+                            ) : (
+                              '+ add session'
+                            )}
                           </button>
                         )}
                       </td>
@@ -1686,6 +1727,34 @@ export function TimetablePage() {
         isOpen={shortcutsModalOpen}
         onClose={() => setShortcutsModalOpen(false)}
       />
+
+      {/* Floating Drag-and-Drop HUD */}
+      {isDragging && draggedEntry && (
+        <aside
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2.5 bg-[#121417]/95 dark:bg-[#1f1f23]/95 text-white backdrop-blur-md rounded-full shadow-2xl border border-white/20 text-xs animate-in fade-in zoom-in-95 pointer-events-none"
+        >
+          <span className="font-semibold text-emerald-400">
+            Moving: {draggedSubject?.code ?? 'Session'} ({draggedFaculty?.name ?? 'Faculty'})
+          </span>
+          <span className="h-3 w-px bg-white/20" />
+          <span className="flex items-center gap-1.5 text-emerald-300">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block animate-ping" />
+            Green = Valid Move
+          </span>
+          <span className="h-3 w-px bg-white/20" />
+          <span className="flex items-center gap-1.5 text-sky-300">
+            <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
+            Blue = Valid Swap
+          </span>
+          <span className="h-3 w-px bg-white/20" />
+          <span className="flex items-center gap-1.5 text-rose-300">
+            <span className="w-2 h-2 rounded-full bg-rose-400 inline-block" />
+            Red = Conflict
+          </span>
+        </aside>
+      )}
     </div>
   );
 }

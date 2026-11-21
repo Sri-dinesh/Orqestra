@@ -20,6 +20,7 @@ import { RoomsPage } from "@/features/rooms/RoomsPage";
 import { GeneratePage } from "@/features/generation/GeneratePage";
 import { TimetablePage } from "@/features/timetable-editor/TimetablePage";
 import { FacultyTimetablePage } from "@/features/timetable-editor/FacultyTimetablePage";
+import { RoomTimetablePage } from "@/features/timetable-editor/RoomTimetablePage";
 import { MasterTimetablePage } from "@/features/timetable-editor/MasterTimetablePage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { TeamPage } from "@/features/team/TeamPage";
@@ -296,6 +297,10 @@ export default function App() {
               <Route
                 path="/departments/:departmentId/faculty-timetable"
                 element={<FacultyTimetablePage />}
+              />
+              <Route
+                path="/departments/:departmentId/room-timetable"
+                element={<RoomTimetablePage />}
               />
               <Route
                 path="/departments/:departmentId/master-timetable"

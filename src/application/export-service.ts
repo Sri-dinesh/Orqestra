@@ -16,6 +16,11 @@ export interface ExportInput {
   breaks?: Break[];
   collegeDetails?: CollegeDetails;
   sectionId: string;
+  options?: {
+    paperSize?: 'a4' | 'a3';
+    affiliationText?: string;
+    signatories?: string[];
+  };
 }
 
 export interface GridCellVm {
@@ -141,6 +146,16 @@ export function renderOfficialSectionTimetablePage(doc: jsPDF, input: ExportInpu
   doc.setFontSize(9);
   doc.text(`DEPARTMENT OF ${department.name.toUpperCase()}`, CX, y, { align: 'center' });
   y += 3.8;
+
+  if (input.options?.affiliationText) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(80, 85, 90);
+    doc.text(input.options.affiliationText, CX, y, { align: 'center' });
+    y += 3.2;
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(17, 19, 21);
+  }
 
   const sectionYear = section?.year ?? 1;
   const yearSem = Math.max(1, (section?.semester ?? 1) - (sectionYear - 1) * 2);
@@ -347,17 +362,20 @@ export function renderOfficialSectionTimetablePage(doc: jsPDF, input: ExportInpu
   y = Math.max(courseEndY, instructorEndY) + 2.5;
 
   // ---- Signatories ----
-  const sigColWidth = CONTENT_W / 4;
+  const signatories = input.options?.signatories && input.options.signatories.length > 0
+    ? input.options.signatories
+    : ['HOD', 'CHIEF TIME TABLE COORDINATOR', 'DEAN (ACADEMIC AFFAIRS)', 'PRINCIPAL'];
+  const sigColWidth = CONTENT_W / signatories.length;
+  const sigColumnStyles: Record<number, { cellWidth: number }> = {};
+  signatories.forEach((_, idx) => {
+    sigColumnStyles[idx] = { cellWidth: sigColWidth };
+  });
+
   autoTable(doc, {
     startY: y,
     body: [
-      [
-        { content: '\n\n', styles: { minCellHeight: 8 } },
-        { content: '\n\n', styles: { minCellHeight: 8 } },
-        { content: '\n\n', styles: { minCellHeight: 8 } },
-        { content: '\n\n', styles: { minCellHeight: 8 } },
-      ],
-      ['HOD', 'CHIEF TIME TABLE COORDINATOR', 'DEAN (ACADEMIC AFFAIRS)', 'PRINCIPAL'],
+      signatories.map(() => ({ content: '\n\n', styles: { minCellHeight: 8 } })),
+      signatories,
     ],
     styles: {
       fontSize: 7,
@@ -369,12 +387,7 @@ export function renderOfficialSectionTimetablePage(doc: jsPDF, input: ExportInpu
       lineColor: [70, 75, 80],
       textColor: [17, 19, 21],
     },
-    columnStyles: {
-      0: { cellWidth: sigColWidth },
-      1: { cellWidth: sigColWidth },
-      2: { cellWidth: sigColWidth },
-      3: { cellWidth: sigColWidth },
-    },
+    columnStyles: sigColumnStyles,
     margin: { left: MARGIN, right: MARGIN },
   });
   y = tableEndY(doc, y + 12) + 2.5;
@@ -402,7 +415,8 @@ export function renderOfficialSectionTimetablePage(doc: jsPDF, input: ExportInpu
  */
 export function buildOfficialTimetablePdf(input: ExportInput): jsPDF {
   try {
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const format = input.options?.paperSize === 'a3' ? 'a3' : 'a4';
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format });
     renderOfficialSectionTimetablePage(doc, input);
     return doc;
   } catch (error) {
@@ -413,12 +427,13 @@ export function buildOfficialTimetablePdf(input: ExportInput): jsPDF {
 /**
  * Build Department Booklet containing all section timetables.
  */
-export function buildDepartmentBookletPdf(input: Omit<ExportInput, 'sectionId'>): jsPDF {
+export function buildDepartmentBookletPdf(input: Omit<ExportInput, 'sectionId'> & { options?: ExportInput['options'] }): jsPDF {
   try {
     const { sections } = input;
-    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const format = input.options?.paperSize === 'a3' ? 'a3' : 'a4';
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format });
     sections.forEach((sec, idx) => {
-      if (idx > 0) doc.addPage('a4', 'landscape');
+      if (idx > 0) doc.addPage(format, 'landscape');
       renderOfficialSectionTimetablePage(doc, { ...input, sectionId: sec.id });
     });
     return doc;
