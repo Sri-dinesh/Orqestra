@@ -63,9 +63,11 @@ interface CellVm {
   subjectCode: string;
   subjectName: string;
   facultyName: string;
-  type: 'THEORY' | 'LAB';
+  type: 'THEORY' | 'LAB' | 'ELECTIVE';
   /** Set for break columns (e.g. lunch): rendered as a non-interactive break cell. */
   breakName: string | null;
+  kind?: string;
+  isFixed?: boolean;
 }
 
 export function TimetablePage() {
@@ -209,11 +211,28 @@ export function TimetablePage() {
       faculty,
       rooms,
       breaks: deptBreaks,
+      teachingAllotments: state.teachingAllotments.filter((a) =>
+        sections.some((section) => section.id === a.sectionId),
+      ),
+      fixedSessions: state.fixedSessions.filter((f) =>
+        sections.some((section) => section.id === f.sectionId),
+      ),
+      electiveGroups: state.electiveGroups.filter((g) => g.departmentId === department.id),
       hardConstraints: DEFAULT_HARD_CONSTRAINTS,
       softWeights: DEFAULT_SOFT_WEIGHTS,
       generationSettings: { ...DEFAULT_GENERATION_SETTINGS },
     };
-  }, [department, sections, subjects, faculty, rooms, deptBreaks]);
+  }, [
+    department,
+    sections,
+    subjects,
+    faculty,
+    rooms,
+    deptBreaks,
+    state.teachingAllotments,
+    state.fixedSessions,
+    state.electiveGroups,
+  ]);
 
   const editService = useMemo(() => (config ? new TimetableEditService(config) : null), [config]);
 
@@ -259,32 +278,17 @@ export function TimetablePage() {
     return subjects.filter((s) => s.active && (requiredIds.has(s.id) || s.eligibleSectionIds.includes(activeSectionId)));
   }, [activeSectionId, sections, subjects]);
 
-  if (!department || !config || !editService) {
-    return <DepartmentNotFound requestedId={departmentId} targetPage="timetable" />;
-  }
-
-  if (!timetable) {
-    return (
-      <div className="space-y-6">
-        <PageHeader eyebrow="Weekly schedule" title={`Timetable — ${department.code}`} />
-        <Card>
-          <p className="text-sm text-[#5b616b]">No timetable generated yet.</p>
-          <Link to={`/departments/${departmentId}/generate`}>
-            <Button size="sm" className="mt-3">Go to generation →</Button>
-          </Link>
-        </Card>
-      </div>
-    );
-  }
-
-  // Stale detection (§111)
-  const currentSnapshot = buildConfigurationSnapshot(config);
-  const isStale = timetable.configurationSnapshot.fingerprint !== currentSnapshot.fingerprint;
+  // All hooks must run on every render, including when the department is
+  // missing (e.g. the route id points at a department from another term).
+  // Derivations/handlers below are null-safe; the guards run after them.
+  const ready = Boolean(department && config && editService);
+  const currentSnapshot = ready ? buildConfigurationSnapshot(config!) : null;
+  const isStale = Boolean(timetable && currentSnapshot && timetable.configurationSnapshot.fingerprint !== currentSnapshot.fingerprint);
 
   const activeSection = sections.find((s) => s.id === activeSectionId);
 
-  const entries = timetable.entries.filter((e) => e.sectionId === activeSectionId);
-  const entryById = new Map(timetable.entries.map((e) => [e.id, e]));
+  const entries = timetable ? timetable.entries.filter((e) => e.sectionId === activeSectionId) : [];
+  const entryById = new Map((timetable?.entries ?? []).map((e) => [e.id, e]));
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const facultyById = new Map(faculty.map((f) => [f.id, f]));
 
@@ -294,7 +298,7 @@ export function TimetablePage() {
     dayIndex, periodIndex, entryId: null, isStart: false, isContinuation: false,
     subjectCode: '', subjectName: '', facultyName: '', type: 'THEORY', breakName,
   });
-  const cells: CellVm[][] = department.workingDays.map((_, dayIndex) =>
+  const cells: CellVm[][] = (department?.workingDays ?? []).map((_, dayIndex) =>
     layout.columns.map((col, periodIndex): CellVm => {
       if (col.kind === 'break') return emptyCell(dayIndex, periodIndex, col.name);
       const entry = entries.find(
@@ -304,6 +308,14 @@ export function TimetablePage() {
           periodIndex < e.startPeriod + e.durationPeriods,
       );
       if (!entry) return emptyCell(dayIndex, periodIndex, null);
+      if (entry.kind === 'FREE_CLASS') {
+        return {
+          dayIndex, periodIndex, entryId: entry.id,
+          isStart: true, isContinuation: false,
+          subjectCode: 'FREE', subjectName: 'FREE / SELF-STUDY', facultyName: 'Self-study',
+          type: 'THEORY', breakName: null, kind: 'FREE_CLASS', isFixed: entry.isFixed ?? false,
+        };
+      }
       const subject = subjectById.get(entry.subjectId);
       const member = facultyById.get(entry.facultyId);
       return {
@@ -317,6 +329,8 @@ export function TimetablePage() {
         facultyName: member?.name ?? 'Unknown faculty',
         type: subject?.type ?? 'THEORY',
         breakName: null,
+        kind: entry.kind,
+        isFixed: entry.isFixed ?? false,
       };
     }),
   );
@@ -360,7 +374,7 @@ export function TimetablePage() {
     };
   }, [cells, isFilterActive, searchQuery, typeFilter, selectedSubjectId, selectedFacultyId, entryById]);
 
-  const conflictsForSection = (timetable.validationSummary?.conflicts ?? []).filter((c) =>
+  const conflictsForSection = (timetable?.validationSummary?.conflicts ?? []).filter((c) =>
     activeSectionId ? c.sectionIds.length === 0 || c.sectionIds.includes(activeSectionId) : true,
   );
 
@@ -390,6 +404,7 @@ export function TimetablePage() {
   };
 
   const runCommand = (command: EditCommand) => {
+    if (!editService || !timetable) return;
     const outcome = editService.executeCommand(timetable, command);
     if (outcome.status === 'COMMITTED' && outcome.timetable) {
       state.upsertTimetable(outcome.timetable);
@@ -462,6 +477,7 @@ export function TimetablePage() {
       editor.showToast('warning', 'Cannot undo this operation.');
       return;
     }
+    if (!editService || !timetable) return;
     const outcome = editService.executeCommand(timetable, inverse);
     if (outcome.status === 'COMMITTED' && outcome.timetable) {
       state.upsertTimetable(outcome.timetable);
@@ -474,6 +490,7 @@ export function TimetablePage() {
   const handleRedo = () => {
     const cmd = popRedoCommand();
     if (!cmd) return;
+    if (!editService || !timetable) return;
     const outcome = editService.executeCommand(timetable, cmd);
     if (outcome.status === 'COMMITTED' && outcome.timetable) {
       state.upsertTimetable(outcome.timetable);
@@ -484,7 +501,7 @@ export function TimetablePage() {
   };
 
   const doExportPdf = () => {
-    if (!activeSectionId) return;
+    if (!activeSectionId || !timetable || !department) return;
     try {
       exportTimetable('PDF', {
         timetable,
@@ -503,7 +520,7 @@ export function TimetablePage() {
   };
 
   const doExportExcel = () => {
-    if (!activeSectionId) return;
+    if (!activeSectionId || !timetable || !department) return;
     try {
       exportTimetable('XLSX', {
         timetable,
@@ -589,6 +606,7 @@ export function TimetablePage() {
   };
 
   useEffect(() => {
+    if (!ready || !timetable || !editService) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -656,7 +674,7 @@ export function TimetablePage() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [editor, handleUndo, handleRedo, clearSelected]);
+  }, [editor, handleUndo, handleRedo, clearSelected, ready, timetable, editService]);
 
   const openAddSession = (dayIndex: number, periodIndex: number) => {
     setAddSlot({ dayIndex, periodIndex });
@@ -681,7 +699,7 @@ export function TimetablePage() {
           facultyId,
           dayIndex: addSlot.dayIndex,
           startPeriod: addSlot.periodIndex,
-          durationPeriods: subject?.type === 'LAB' ? 2 : 1,
+          durationPeriods: subject ? (subject.durationPeriods >= 1 ? subject.durationPeriods : (subject.type === 'LAB' ? 2 : 1)) : 1,
           roomId: null,
         },
       },
@@ -729,6 +747,7 @@ export function TimetablePage() {
         timestamp: ts,
       });
     }
+    if (!editService || !timetable) return;
     // Apply sequentially; stop at the first rejection (conflict) and report it.
     let current = timetable;
     for (const cmd of ops) {
@@ -750,8 +769,9 @@ export function TimetablePage() {
   const selectedConflict: Conflict | null =
     conflictsForSection.find((c) => c.id === focusConflictId) ?? null;
 
-  const versionHistory = timetable.versionHistory ?? [];
+  const versionHistory = timetable?.versionHistory ?? [];
   const restoreVersion = (version: number) => {
+    if (!timetable || !editService) return;
     const snap = versionHistory.find((v) => v.version === version);
     if (!snap) return;
     // Snapshot the current state before restoring, so restore is itself reversible.
@@ -769,6 +789,24 @@ export function TimetablePage() {
     state.upsertTimetable(restored);
     editor.showToast('success', `Restored version ${version}.`);
   };
+
+  if (!department || !config || !editService) {
+    return <DepartmentNotFound requestedId={departmentId} targetPage="timetable" />;
+  }
+
+  if (!timetable) {
+    return (
+      <div className="space-y-6">
+        <PageHeader eyebrow="Weekly schedule" title={`Timetable — ${department.code}`} />
+        <Card>
+          <p className="text-sm text-[#5b616b]">No timetable generated yet.</p>
+          <Link to={`/departments/${departmentId}/generate`}>
+            <Button size="sm" className="mt-3">Go to generation →</Button>
+          </Link>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -1151,9 +1189,9 @@ export function TimetablePage() {
                                 ? `${cell.subjectName} — ${cell.facultyName}`
                                 : undefined
                         }
-                        draggable={occupied}
+                        draggable={occupied && !cell.isFixed && cell.kind !== 'CDC' && cell.kind !== 'ELECTIVE'}
                         onDragStart={(e) => {
-                          if (!cell.entryId) {
+                          if (!cell.entryId || cell.isFixed || cell.kind === 'CDC' || cell.kind === 'ELECTIVE') {
                             e.preventDefault();
                             return;
                           }
@@ -1209,6 +1247,14 @@ export function TimetablePage() {
                                 <span className="text-[9px] font-bold px-1 rounded bg-[#3b6fe0] text-white dark:bg-[#7aa2f7] dark:text-[#111112]">
                                   MATCH
                                 </span>
+                              )}
+                              {(cell.isFixed || cell.kind === 'CDC' || cell.kind === 'ELECTIVE') && (
+                                <span className="text-[9px] font-bold px-1 rounded bg-[#92690e] text-white" title="Locked entry (CDC/elective) — cannot be moved">
+                                  🔒{cell.kind === 'CDC' ? ' CDC' : cell.kind === 'ELECTIVE' ? ' ELE' : ''}
+                                </span>
+                              )}
+                              {cell.kind === 'FREE_CLASS' && (
+                                <span className="text-[9px] font-bold px-1 rounded bg-emerald-600 text-white">FREE</span>
                               )}
                             </div>
                             <span className="block truncate text-[10px] text-[#5b616b]">{cell.facultyName}</span>

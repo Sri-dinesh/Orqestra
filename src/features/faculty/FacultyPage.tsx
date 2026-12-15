@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Lock } from 'lucide-react';
-import { Button, Card, EditModal, Field, Input, PageHeader } from '@/components/ui/primitives';
+import { Button, Card, EditModal, Field, Input, PageHeader, Select } from '@/components/ui/primitives';
 import { AvailabilityGrid } from '@/components/ui/AvailabilityGrid';
 import type { FacultyAvailability } from '@/domain/models';
 import { useEditorStore } from '@/state/stores/editor-store';
@@ -17,6 +17,12 @@ interface FacultyFormState {
   name: string;
   maxPerDay: string;
   maxPerWeek: string;
+  minPerWeek: string;
+  rank: string;
+  staffKind: string;
+  isHod: boolean;
+  isPrincipal: boolean;
+  blockFirstPeriod: boolean;
 }
 
 function facultyFormFrom(f: Faculty): FacultyFormState {
@@ -25,6 +31,12 @@ function facultyFormFrom(f: Faculty): FacultyFormState {
     name: f.name,
     maxPerDay: f.maxPeriodsPerDay === null ? '' : String(f.maxPeriodsPerDay),
     maxPerWeek: f.maxPeriodsPerWeek === null ? '' : String(f.maxPeriodsPerWeek),
+    minPerWeek: f.minPeriodsPerWeek === null || f.minPeriodsPerWeek === undefined ? '' : String(f.minPeriodsPerWeek),
+    rank: f.rank ?? '',
+    staffKind: f.staffKind ?? 'TEACHING',
+    isHod: f.isHod ?? false,
+    isPrincipal: f.isPrincipal ?? false,
+    blockFirstPeriod: f.blockFirstPeriod ?? false,
   };
 }
 
@@ -203,6 +215,15 @@ export function FacultyPage() {
                         {f.preferredSlots.length > 0 &&
                           ` · ${f.preferredSlots.reduce((a, w) => a + w.durationPeriods, 0)} preferred`}
                       </p>
+                      {(f.rank || f.staffKind === 'LAB_INSTRUCTOR' || f.isHod || f.isPrincipal || f.blockFirstPeriod) && (
+                        <p className="mt-0.5 flex flex-wrap gap-1 text-[11px] text-[#5b616b]">
+                          {f.rank && <span>{f.rank.replace(/_/g, ' ').toLowerCase()}</span>}
+                          {f.staffKind === 'LAB_INSTRUCTOR' && <span>· lab instructor</span>}
+                          {f.isHod && <span>· HOD</span>}
+                          {f.isPrincipal && <span>· principal</span>}
+                          {f.blockFirstPeriod && <span>· no first period</span>}
+                        </p>
+                      )}
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         {subjects
                           .filter((s) => f.subjectIds.includes(s.id) || s.eligibleFacultyIds.includes(f.id))
@@ -309,6 +330,12 @@ export function FacultyPage() {
               name: editForm.name.trim(),
               maxPeriodsPerDay: editForm.maxPerDay ? Number(editForm.maxPerDay) : null,
               maxPeriodsPerWeek: editForm.maxPerWeek ? Number(editForm.maxPerWeek) : null,
+              minPeriodsPerWeek: editForm.minPerWeek ? Number(editForm.minPerWeek) : null,
+              rank: (editForm.rank || null) as Faculty['rank'],
+              staffKind: editForm.staffKind as NonNullable<Faculty['staffKind']>,
+              isHod: editForm.isHod,
+              isPrincipal: editForm.isPrincipal,
+              blockFirstPeriod: editForm.blockFirstPeriod,
               availability: editAvailability,
               preferredSlots: editPreferred,
             });
@@ -326,6 +353,46 @@ export function FacultyPage() {
             <Field label="Max periods/week" hint="Optional">
               <Input type="number" min={1} value={editForm.maxPerWeek} onChange={(e) => setEditForm({ ...editForm, maxPerWeek: e.target.value })} aria-label="Edit max periods per week" />
             </Field>
+            <Field label="Rank" hint="Sets the weekly load band">
+              <Select
+                value={editForm.rank}
+                onChange={(e) => setEditForm({ ...editForm, rank: e.target.value })}
+                aria-label="Faculty rank"
+              >
+                <option value="">Unset</option>
+                <option value="PROFESSOR">Professor (8 periods)</option>
+                <option value="ASSOCIATE_PROFESSOR">Associate professor (12–16)</option>
+                <option value="ASSISTANT_PROFESSOR">Assistant professor (16–24)</option>
+              </Select>
+            </Field>
+            <Field label="Staff kind">
+              <Select
+                value={editForm.staffKind}
+                onChange={(e) => setEditForm({ ...editForm, staffKind: e.target.value })}
+                aria-label="Staff kind"
+              >
+                <option value="TEACHING">Teaching</option>
+                <option value="LAB_INSTRUCTOR">Lab instructor</option>
+                <option value="BOTH">Teaching + labs</option>
+              </Select>
+            </Field>
+            <Field label="Min periods/week" hint="Optional">
+              <Input type="number" min={0} value={editForm.minPerWeek} onChange={(e) => setEditForm({ ...editForm, minPerWeek: e.target.value })} aria-label="Edit min periods per week" />
+            </Field>
+            <div className="flex flex-wrap items-center gap-4 sm:col-span-2">
+              <label className="flex items-center gap-2 text-xs text-ink">
+                <input type="checkbox" checked={editForm.isHod} onChange={(e) => setEditForm({ ...editForm, isHod: e.target.checked })} />
+                Head of department
+              </label>
+              <label className="flex items-center gap-2 text-xs text-ink">
+                <input type="checkbox" checked={editForm.isPrincipal} onChange={(e) => setEditForm({ ...editForm, isPrincipal: e.target.checked })} />
+                Principal
+              </label>
+              <label className="flex items-center gap-2 text-xs text-ink">
+                <input type="checkbox" checked={editForm.blockFirstPeriod} onChange={(e) => setEditForm({ ...editForm, blockFirstPeriod: e.target.checked })} />
+                No first period
+              </label>
+            </div>
             <div className="sm:col-span-2">
               <Field label="Availability & preferred slots">
                 <AvailabilityGrid

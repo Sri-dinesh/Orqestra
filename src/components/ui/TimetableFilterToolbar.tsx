@@ -4,7 +4,7 @@ import React, { useRef, useEffect } from 'react';
 import { Search, X } from 'lucide-react';
 import type { Faculty, Subject } from '@/domain/models';
 
-export type SlotTypeFilter = 'ALL' | 'THEORY' | 'LAB';
+export type SlotTypeFilter = 'ALL' | 'THEORY' | 'LAB' | 'ELECTIVE';
 
 export interface TimetableFilterState {
   searchQuery: string;
@@ -45,7 +45,7 @@ export function matchTimetableSlot(
     subjectCode?: string;
     subjectName?: string;
     facultyName?: string;
-    type?: 'THEORY' | 'LAB';
+    type?: 'THEORY' | 'LAB' | 'ELECTIVE';
   },
   filter: TimetableFilterState,
   entryDetails?: {

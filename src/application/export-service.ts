@@ -3,7 +3,7 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { ExportError } from '@/domain/errors';
 import { buildGridLayout, getDepartmentBreaks, gridColumnLabel } from '@/domain/scheduler/grid-layout';
-import type { Break, CollegeDetails, Department, Faculty, Subject, Timetable } from '@/domain/models';
+import type { Break, CollegeDetails, Department, Faculty, RankBand, Subject, Timetable } from '@/domain/models';
 
 export type ExportFormat = 'PDF' | 'XLSX' | 'WORD';
 
@@ -14,6 +14,8 @@ export interface ExportInput {
   subjects: Subject[];
   faculty: Faculty[];
   breaks?: Break[];
+  /** Rank-band load limits for the workload report (H19–H20); omit for load-only Status. */
+  rankBands?: RankBand[];
   collegeDetails?: CollegeDetails;
   sectionId: string;
   options?: {
@@ -981,4 +983,87 @@ export function exportTimetable(format: ExportFormat, input: ExportInput): void 
   if (format === 'PDF') exportTimetableAsPdf(input);
   else if (format === 'XLSX') exportTimetableAsExcel(input);
   else if (format === 'WORD') exportTimetableAsWord(input);
+}
+
+/**
+ * Faculty workload report workbook (H19-H20): scheduled periods per faculty
+ * from the timetable, joined with the rank-band limits (min/max) when the
+ * configuration defines them. FREE_CLASS filler never counts as faculty load.
+ */
+export function buildFacultyWorkloadWorkbook(input: Omit<ExportInput, 'sectionId'>): XLSX.WorkBook {
+  try {
+    const { timetable, department, sections, subjects, faculty } = input;
+    const subjectById = new Map(subjects.map((s) => [s.id, s]));
+    const sectionById = new Map(sections.map((s) => [s.id, s]));
+    const loadByFaculty = new Map<string, number>();
+    const subjectsByFaculty = new Map<string, Map<string, number>>();
+    for (const e of timetable.entries) {
+      if (e.kind === 'FREE_CLASS' || !e.facultyId) continue;
+      loadByFaculty.set(e.facultyId, (loadByFaculty.get(e.facultyId) ?? 0) + e.durationPeriods);
+      const m = subjectsByFaculty.get(e.facultyId) ?? new Map<string, number>();
+      m.set(e.subjectId, (m.get(e.subjectId) ?? 0) + e.durationPeriods);
+      subjectsByFaculty.set(e.facultyId, m);
+    }
+    const rankBandOf = (f: Faculty) => (f.rank ? input.rankBands?.find((b) => b.rank === f.rank) : undefined);
+    const rows: (string | number)[][] = [
+      ['Faculty Code', 'Faculty Name', 'Rank', 'Scheduled Periods/Week', 'Band Min', 'Band Max', 'Status', 'Subjects (code: periods)'],
+    ];
+    const sorted = [...faculty].filter((f) => f.active).sort((a, b) => a.name.localeCompare(b.name));
+    for (const f of sorted) {
+      const load = loadByFaculty.get(f.id) ?? 0;
+      const band = rankBandOf(f);
+      const status = band
+        ? band.minPeriodsPerWeek != null && load < band.minPeriodsPerWeek
+          ? 'UNDERLOAD'
+          : band.maxPeriodsPerWeek != null && load > band.maxPeriodsPerWeek
+            ? 'OVERLOAD'
+            : 'OK'
+        : load === 0
+          ? 'UNASSIGNED'
+          : 'OK';
+      const subj = subjectsByFaculty.get(f.id);
+      const subjText = subj
+        ? [...subj.entries()].map(([id, n]) => `${subjectById.get(id)?.code ?? id}: ${n}`).join(', ')
+        : '';
+      rows.push([
+        f.facultyCode ?? '',
+        f.name,
+        f.rank ?? '',
+        load,
+        band?.minPeriodsPerWeek ?? '',
+        band?.maxPeriodsPerWeek ?? '',
+        status,
+        subjText,
+      ]);
+    }
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [{ wch: 14 }, { wch: 24 }, { wch: 12 }, { wch: 20 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 60 }];
+    XLSX.utils.book_append_sheet(wb, ws, 'Workload');
+    const metaWs = XLSX.utils.aoa_to_sheet([
+      ['Field', 'Value'],
+      ['Department', `${department.name} (${department.code})`],
+      ['Timetable ID', timetable.id],
+      ['Exported at', new Date().toISOString()],
+      ['Sections in scope', sections.map((s) => sectionById.get(s.id)?.name ?? s.id).join(', ')],
+    ]);
+    metaWs['!cols'] = [{ wch: 22 }, { wch: 60 }];
+    XLSX.utils.book_append_sheet(wb, metaWs, 'Metadata');
+    return wb;
+  } catch (error) {
+    throw new ExportError('Failed to generate workload export.', { cause: String(error) });
+  }
+}
+
+/**
+ * Export the faculty workload report as Excel.
+ */
+export function exportFacultyWorkload(input: Omit<ExportInput, 'sectionId'>): void {
+  try {
+    const wb = buildFacultyWorkloadWorkbook(input);
+    XLSX.writeFile(wb, `workload-${input.department.code}.xlsx`);
+  } catch (error) {
+    if (error instanceof ExportError) throw error;
+    throw new ExportError('Failed to generate workload export.', { cause: String(error) });
+  }
 }

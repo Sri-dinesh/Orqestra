@@ -18,7 +18,7 @@ interface RoomCell {
   subjectName: string;
   facultyName: string;
   facultyCode?: string;
-  type: 'THEORY' | 'LAB';
+  type: 'THEORY' | 'LAB' | 'ELECTIVE';
   durationPeriods: number;
   isStart: boolean;
 }

@@ -25,7 +25,7 @@ interface MasterCell {
   facultyName: string;
   durationPeriods: number;
   isStart: boolean;
-  type: 'THEORY' | 'LAB';
+  type: 'THEORY' | 'LAB' | 'ELECTIVE';
 }
 
 /** Section accent colors (same palette family as the faculty view). */

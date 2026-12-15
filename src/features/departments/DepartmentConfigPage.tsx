@@ -1,17 +1,19 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Lock, FileSpreadsheet } from 'lucide-react';
-import { Badge, Button, Card, EditModal, Field, Input, PageHeader } from '@/components/ui/primitives';
+import { Badge, Button, Card, EditModal, Field, Input, PageHeader, Select } from '@/components/ui/primitives';
 import { useEditorStore } from '@/state/stores/editor-store';
 import { useWorkspaceStore } from '@/state/stores/workspace-store';
 import { WORKING_DAYS } from '@/domain/enums';
 import type { WorkingDay } from '@/domain/enums';
 import type { SubjectRequirement } from '@/domain/models';
+import { createLabBatches, formatLabBatchesText } from '@/domain/models/lab-batches';
 import { DepartmentNav } from '@/components/ui/DepartmentNav';
 import { PeriodTimingsModal } from '@/components/ui/PeriodTimingsModal';
 import { DepartmentNotFound } from '@/components/ui/DepartmentNotFound';
 import { BreaksCard } from '@/components/ui/BreaksCard';
 import { BulkImportModal } from '@/components/ui/BulkImportModal';
+import { AllotmentImportModal } from '@/components/ui/AllotmentImportModal';
 import { getDepartmentBreaks } from '@/domain/scheduler/grid-layout';
 
 export function DepartmentConfigPage() {
@@ -34,6 +36,10 @@ export function DepartmentConfigPage() {
     () => state.faculty.filter((f) => f.departmentId === departmentId),
     [state.faculty, departmentId],
   );
+  const rooms = useMemo(
+    () => state.rooms.filter((r) => !r.departmentId || r.departmentId === departmentId),
+    [state.rooms, departmentId],
+  );
   const allBreaks = useWorkspaceStore((s) => s.breaks);
   const breaks = useMemo(
     () => getDepartmentBreaks(allBreaks, departmentId),
@@ -45,11 +51,23 @@ export function DepartmentConfigPage() {
   const [semester, setSemester] = useState(1);
   const [studentCount, setStudentCount] = useState(60);
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
-  const [sectionEditForm, setSectionEditForm] = useState({ name: '', year: 1, semester: 1, studentCount: 0, roomNo: '', classAdvisor: '' });
+  const [sectionEditForm, setSectionEditForm] = useState({
+    name: '',
+    year: 1,
+    semester: 1,
+    studentCount: 0,
+    roomNo: '',
+    classAdvisor: '',
+    roomId: '',
+    classAdvisorFacultyId: '',
+    labBatches: '',
+    isFinalYear: false,
+  });
   const [editingDepartment, setEditingDepartment] = useState(false);
   const [departmentEditForm, setDepartmentEditForm] = useState({ code: '', name: '' });
   const [timingsModalOpen, setTimingsModalOpen] = useState(false);
   const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [allotmentImportOpen, setAllotmentImportOpen] = useState(false);
 
   const handleBulkImportSections = (items: any[]) => {
     if (!department) return;
@@ -287,15 +305,26 @@ export function DepartmentConfigPage() {
           title={`Sections (${sections.length})`}
           actions={
             !isReadOnly && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setBulkImportOpen(true)}
-                className="inline-flex items-center gap-1.5"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-[#3b6fe0]" />
-                <span>Bulk Import (Excel/CSV)</span>
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setBulkImportOpen(true)}
+                  className="inline-flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-[#3b6fe0]" />
+                  <span>Bulk Import (Excel/CSV)</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setAllotmentImportOpen(true)}
+                  className="inline-flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-[#3b6fe0]" />
+                  <span>Import Allotment Workbook</span>
+                </Button>
+              </div>
             )
           }
         >
@@ -339,7 +368,18 @@ export function DepartmentConfigPage() {
                       size="sm"
                       onClick={() => {
                         setEditingSectionId(s.id);
-                        setSectionEditForm({ name: s.name, year: s.year, semester: s.semester, studentCount: s.studentCount, roomNo: s.roomNo ?? '', classAdvisor: s.classAdvisor ?? '' });
+                        setSectionEditForm({
+                          name: s.name,
+                          year: s.year,
+                          semester: s.semester,
+                          studentCount: s.studentCount,
+                          roomNo: s.roomNo ?? '',
+                          classAdvisor: s.classAdvisor ?? '',
+                          roomId: s.roomId ?? '',
+                          classAdvisorFacultyId: s.classAdvisorFacultyId ?? '',
+                          labBatches: formatLabBatchesText(s.labBatches),
+                          isFinalYear: s.isFinalYear ?? s.year >= 4,
+                        });
                       }}
                     >
                       Edit
@@ -486,6 +526,11 @@ export function DepartmentConfigPage() {
               studentCount: Math.max(0, sectionEditForm.studentCount),
               roomNo: sectionEditForm.roomNo.trim() ? sectionEditForm.roomNo.trim() : undefined,
               classAdvisor: sectionEditForm.classAdvisor.trim() ? sectionEditForm.classAdvisor.trim() : undefined,
+              roomId: sectionEditForm.roomId || null,
+              roomBindingMode: sectionEditForm.roomId ? 'FIXED_HOMEROOM' : 'AUTO',
+              classAdvisorFacultyId: sectionEditForm.classAdvisorFacultyId || null,
+              labBatches: createLabBatches(sectionEditForm.labBatches),
+              isFinalYear: sectionEditForm.isFinalYear,
             });
             setEditingSectionId(null);
           }}
@@ -497,6 +542,51 @@ export function DepartmentConfigPage() {
             <Field label="Students"><Input type="number" min={0} value={sectionEditForm.studentCount} onChange={(e) => setSectionEditForm({ ...sectionEditForm, studentCount: Number(e.target.value) })} aria-label="Edit student count" /></Field>
             <Field label="Room No" hint="Official exports"><Input value={sectionEditForm.roomNo} onChange={(e) => setSectionEditForm({ ...sectionEditForm, roomNo: e.target.value })} placeholder="1020" aria-label="Edit room number" /></Field>
             <Field label="Class advisor" hint="Official exports"><Input value={sectionEditForm.classAdvisor} onChange={(e) => setSectionEditForm({ ...sectionEditForm, classAdvisor: e.target.value })} placeholder="Mr. P. Vikram" aria-label="Edit class advisor" /></Field>
+            <Field label="Homeroom" hint="Linked room for scheduling">
+              <Select
+                value={sectionEditForm.roomId}
+                onChange={(e) => {
+                  const room = rooms.find((r) => r.id === e.target.value);
+                  setSectionEditForm({
+                    ...sectionEditForm,
+                    roomId: e.target.value,
+                    roomNo: room ? room.code : sectionEditForm.roomNo,
+                  });
+                }}
+                aria-label="Edit homeroom"
+              >
+                <option value="">Not linked</option>
+                {rooms.map((room) => (
+                  <option key={room.id} value={room.id}>{room.code} · {room.name}</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Advisor" hint="Linked faculty">
+              <Select
+                value={sectionEditForm.classAdvisorFacultyId}
+                onChange={(e) => {
+                  const advisor = faculty.find((f) => f.id === e.target.value);
+                  setSectionEditForm({
+                    ...sectionEditForm,
+                    classAdvisorFacultyId: e.target.value,
+                    classAdvisor: advisor ? advisor.name : sectionEditForm.classAdvisor,
+                  });
+                }}
+                aria-label="Edit advisor"
+              >
+                <option value="">Not linked</option>
+                {faculty.map((member) => (
+                  <option key={member.id} value={member.id}>{member.facultyCode} · {member.name}</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Lab batches" hint="e.g. A1:30; A2:30">
+              <Input value={sectionEditForm.labBatches} onChange={(e) => setSectionEditForm({ ...sectionEditForm, labBatches: e.target.value })} placeholder="A1:30; A2:30" aria-label="Edit lab batches" />
+            </Field>
+            <label className="flex items-center gap-2 text-xs text-ink sm:col-span-2">
+              <input type="checkbox" checked={sectionEditForm.isFinalYear} onChange={(e) => setSectionEditForm({ ...sectionEditForm, isFinalYear: e.target.checked })} />
+              Final-year section (may receive free classes in rooms vacated by labs)
+            </label>
             <div className="flex gap-2 sm:col-span-2">
               <Button type="submit">Save changes</Button>
               <Button type="button" variant="secondary" onClick={() => setEditingSectionId(null)}>Cancel</Button>
@@ -546,6 +636,11 @@ export function DepartmentConfigPage() {
         type="SECTIONS"
         departmentId={department.id}
         onImport={handleBulkImportSections}
+      />
+
+      <AllotmentImportModal
+        isOpen={allotmentImportOpen}
+        onClose={() => setAllotmentImportOpen(false)}
       />
     </div>
   );
