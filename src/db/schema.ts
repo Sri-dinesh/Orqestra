@@ -1,17 +1,21 @@
 import {
+  bigint,
   boolean,
   doublePrecision,
   index,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import type {
+
   Faculty,
   GenerationMetadata,
+  LabBatch,
   PeriodTiming,
   Room,
   SubjectRequirement,
@@ -22,7 +26,16 @@ import type {
 } from '@/domain/models';
 import type { AcademicTerm } from '@/storage/term-manager';
 import type { GenerationSettingsOverrides } from '@/state/stores/workspace-store';
-import type { WorkingDay } from '@/domain/enums';
+import type {
+  AvailabilityMode,
+  BatchMode,
+  FacultyRank,
+  GenerationScope,
+  RoomBindingMode,
+  StaffKind,
+  SubjectType,
+  WorkingDay,
+} from '@/domain/enums';
 
 /**
  * Enterprise user profile table for Orqestra.
@@ -159,6 +172,13 @@ export const sections = pgTable(
     roomNo: text('room_no'),
     classAdvisor: text('class_advisor'),
     active: boolean('active').default(true).notNull(),
+    /** Linked homeroom; `roomNo` stays as the display label. */
+    roomId: text('room_id'),
+    roomBindingMode: text('room_binding_mode').$type<RoomBindingMode>().default('AUTO').notNull(),
+    classAdvisorFacultyId: text('class_advisor_faculty_id'),
+    /** Batch split edited inline with the section (same shape as subjectRequirements). */
+    labBatches: jsonb('lab_batches').$type<LabBatch[]>().default([]).notNull(),
+    isFinalYear: boolean('is_final_year').default(false).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -189,13 +209,19 @@ export const subjects = pgTable(
       .references(() => departments.id, { onDelete: 'cascade' }),
     code: text('code').notNull(),
     name: text('name').notNull(),
-    type: text('type').$type<'THEORY' | 'LAB'>().notNull(),
+    type: text('type').$type<SubjectType>().notNull(),
     courseCode: text('course_code'),
     sessionsPerWeek: integer('sessions_per_week').default(4).notNull(),
     durationPeriods: integer('duration_periods').default(1).notNull(),
     eligibleFacultyIds: jsonb('eligible_faculty_ids').$type<string[]>().notNull(),
     eligibleSectionIds: jsonb('eligible_section_ids').$type<string[]>().notNull(),
     active: boolean('active').default(true).notNull(),
+    batchMode: text('batch_mode').$type<BatchMode>(),
+    labBatchesPerSection: integer('lab_batches_per_section'),
+    labInstructorIds: jsonb('lab_instructor_ids').$type<string[]>().default([]).notNull(),
+    isElective: boolean('is_elective').default(false).notNull(),
+    electiveGroupId: text('elective_group_id'),
+    preferredRoomIds: jsonb('preferred_room_ids').$type<string[]>().default([]).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -233,6 +259,14 @@ export const faculty = pgTable(
     maxPeriodsPerDay: integer('max_periods_per_day'),
     maxPeriodsPerWeek: integer('max_periods_per_week'),
     active: boolean('active').default(true).notNull(),
+    rank: text('rank').$type<FacultyRank>(),
+    staffKind: text('staff_kind').$type<StaffKind>().default('TEACHING').notNull(),
+    departmentIds: jsonb('department_ids').$type<string[]>().default([]).notNull(),
+    isHod: boolean('is_hod').default(false).notNull(),
+    isPrincipal: boolean('is_principal').default(false).notNull(),
+    minPeriodsPerWeek: integer('min_periods_per_week'),
+    availabilityMode: text('availability_mode').$type<AvailabilityMode>().default('WINDOWS').notNull(),
+    blockFirstPeriod: boolean('block_first_period').default(false).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -334,6 +368,9 @@ export const timetables = pgTable(
     versionHistory: jsonb('version_history').$type<TimetableVersion[]>(),
     isPublished: boolean('is_published').default(false).notNull(),
     publicSlug: text('public_slug').unique(),
+    /** Shared id when several branch timetables come from one institution-wide solve. */
+    runId: text('run_id'),
+    generationScope: text('generation_scope').$type<GenerationScope>().default('DEPARTMENT').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -359,7 +396,9 @@ export const generationAuditLogs = pgTable(
       .references(() => userProfiles.id, { onDelete: 'cascade' }),
     termId: text('term_id').notNull(),
     departmentId: text('department_id').notNull(),
-    seed: integer('seed'),
+    // Seeds are unsigned 32-bit (seeded-rng >>> 0) and exceed Postgres
+    // integer (int4) max ~50% of the time — store as bigint.
+    seed: bigint('seed', { mode: 'number' }),
     status: text('status').notNull(),
     durationMs: integer('duration_ms'),
     nodesExplored: integer('nodes_explored'),
@@ -375,7 +414,7 @@ export const generationAuditLogs = pgTable(
 export type GenerationAuditLogRecord = typeof generationAuditLogs.$inferSelect;
 export type NewGenerationAuditLogRecord = typeof generationAuditLogs.$inferInsert;
 
-export type InstitutionRole = 'ADMIN' | 'HOD' | 'FACULTY';
+export type InstitutionRole = 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT';
 
 /**
  * Institutional members connecting users to a tenant workspace with assigned roles.
@@ -393,6 +432,8 @@ export const institutionMembers = pgTable(
     role: text('role').$type<InstitutionRole>().default('FACULTY').notNull(),
     departmentId: text('department_id').references(() => departments.id, { onDelete: 'set null' }),
     facultyId: text('faculty_id').references(() => faculty.id, { onDelete: 'set null' }),
+    /** STUDENT members are scoped to a single section (read-only). */
+    sectionId: text('section_id').references(() => sections.id, { onDelete: 'set null' }),
     status: text('status').$type<'ACTIVE' | 'SUSPENDED'>().default('ACTIVE').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -421,6 +462,7 @@ export const memberInvitations = pgTable(
     role: text('role').$type<InstitutionRole>().default('FACULTY').notNull(),
     departmentId: text('department_id').references(() => departments.id, { onDelete: 'cascade' }),
     facultyId: text('faculty_id').references(() => faculty.id, { onDelete: 'cascade' }),
+    sectionId: text('section_id').references(() => sections.id, { onDelete: 'cascade' }),
     invitedBy: text('invited_by')
       .notNull()
       .references(() => userProfiles.id, { onDelete: 'cascade' }),
@@ -440,3 +482,194 @@ export const memberInvitations = pgTable(
 
 export type MemberInvitation = typeof memberInvitations.$inferSelect;
 export type NewMemberInvitation = typeof memberInvitations.$inferInsert;
+
+/* ---------- Fixed inputs: allotment, CDC, electives, runs ---------- */
+
+/**
+ * Manual teaching allotment: how many weekly periods a faculty member gives
+ * to one section's subject. Imported rows are locked by default.
+ */
+export const teachingAllotments = pgTable(
+  'teaching_allotments',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => userProfiles.id, { onDelete: 'cascade' }),
+    termId: text('term_id')
+      .notNull()
+      .references(() => academicTerms.id, { onDelete: 'cascade' }),
+    departmentId: text('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'cascade' }),
+    sectionId: text('section_id')
+      .notNull()
+      .references(() => sections.id, { onDelete: 'cascade' }),
+    subjectId: text('subject_id')
+      .notNull()
+      .references(() => subjects.id, { onDelete: 'cascade' }),
+    facultyId: text('faculty_id')
+      .notNull()
+      .references(() => faculty.id, { onDelete: 'cascade' }),
+    weeklyHours: integer('weekly_hours').default(0).notNull(),
+    isPrimary: boolean('is_primary').default(true).notNull(),
+    locked: boolean('locked').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('allotments_section_subject_faculty_idx').on(
+      table.termId,
+      table.sectionId,
+      table.subjectId,
+      table.facultyId,
+    ),
+    index('allotments_department_id_idx').on(table.departmentId),
+    index('allotments_faculty_id_idx').on(table.facultyId),
+  ],
+);
+
+export type TeachingAllotmentRecord = typeof teachingAllotments.$inferSelect;
+export type NewTeachingAllotmentRecord = typeof teachingAllotments.$inferInsert;
+
+/** Pre-placed CDC class: fixed before generation and immovable afterwards. */
+export const fixedSessions = pgTable(
+  'fixed_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => userProfiles.id, { onDelete: 'cascade' }),
+    termId: text('term_id')
+      .notNull()
+      .references(() => academicTerms.id, { onDelete: 'cascade' }),
+    departmentId: text('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'cascade' }),
+    sectionId: text('section_id')
+      .notNull()
+      .references(() => sections.id, { onDelete: 'cascade' }),
+    subjectId: text('subject_id')
+      .notNull()
+      .references(() => subjects.id, { onDelete: 'cascade' }),
+    facultyId: text('faculty_id')
+      .notNull()
+      .references(() => faculty.id, { onDelete: 'cascade' }),
+    roomId: text('room_id').references(() => rooms.id, { onDelete: 'set null' }),
+    dayIndex: integer('day_index').notNull(),
+    startPeriod: integer('start_period').notNull(),
+    durationPeriods: integer('duration_periods').default(1).notNull(),
+    kind: text('kind').$type<'CDC'>().default('CDC').notNull(),
+    batchIds: jsonb('batch_ids').$type<string[]>().default([]).notNull(),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('fixed_sessions_slot_idx').on(
+      table.termId,
+      table.sectionId,
+      table.dayIndex,
+      table.startPeriod,
+    ),
+    index('fixed_sessions_department_id_idx').on(table.departmentId),
+  ],
+);
+
+export type FixedSessionRecord = typeof fixedSessions.$inferSelect;
+export type NewFixedSessionRecord = typeof fixedSessions.$inferInsert;
+
+/** Parallel elective group; options meet at the same slots for member sections. */
+export const electiveGroups = pgTable(
+  'elective_groups',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => userProfiles.id, { onDelete: 'cascade' }),
+    termId: text('term_id')
+      .notNull()
+      .references(() => academicTerms.id, { onDelete: 'cascade' }),
+    departmentId: text('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    year: integer('year').notNull(),
+    semester: integer('semester').notNull(),
+    /** 0-based teaching positions where options meet, e.g. [0, 2, 4]. */
+    slotPositions: jsonb('slot_positions').$type<number[]>().default([]).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('elective_groups_department_id_idx').on(table.departmentId),
+    uniqueIndex('elective_groups_name_idx').on(table.termId, table.departmentId, table.name),
+  ],
+);
+
+export type ElectiveGroupRecord = typeof electiveGroups.$inferSelect;
+export type NewElectiveGroupRecord = typeof electiveGroups.$inferInsert;
+
+/** Membership of sections in an elective group. */
+export const electiveGroupSections = pgTable(
+  'elective_group_sections',
+  {
+    groupId: text('group_id')
+      .notNull()
+      .references(() => electiveGroups.id, { onDelete: 'cascade' }),
+    sectionId: text('section_id')
+      .notNull()
+      .references(() => sections.id, { onDelete: 'cascade' }),
+  },
+  (table) => [primaryKey({ columns: [table.groupId, table.sectionId] })],
+);
+
+export type ElectiveGroupSectionRecord = typeof electiveGroupSections.$inferSelect;
+
+/** One option (subject + faculty + room) offered inside an elective group. */
+export const electiveOptions = pgTable(
+  'elective_options',
+  {
+    id: text('id').primaryKey(),
+    groupId: text('group_id')
+      .notNull()
+      .references(() => electiveGroups.id, { onDelete: 'cascade' }),
+    subjectId: text('subject_id')
+      .notNull()
+      .references(() => subjects.id, { onDelete: 'cascade' }),
+    facultyId: text('faculty_id')
+      .notNull()
+      .references(() => faculty.id, { onDelete: 'cascade' }),
+    roomId: text('room_id').references(() => rooms.id, { onDelete: 'set null' }),
+    capacity: integer('capacity').default(60).notNull(),
+  },
+  (table) => [
+    uniqueIndex('elective_options_group_subject_idx').on(table.groupId, table.subjectId),
+    uniqueIndex('elective_options_group_room_idx').on(table.groupId, table.roomId),
+  ],
+);
+
+export type ElectiveOptionRecord = typeof electiveOptions.$inferSelect;
+export type NewElectiveOptionRecord = typeof electiveOptions.$inferInsert;
+
+/** One institution-wide solve produces one run, grouped into per-branch timetables. */
+export const timetableRuns = pgTable(
+  'timetable_runs',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => userProfiles.id, { onDelete: 'cascade' }),
+    termId: text('term_id')
+      .notNull()
+      .references(() => academicTerms.id, { onDelete: 'cascade' }),
+    scope: text('scope').$type<GenerationScope>().default('DEPARTMENT').notNull(),
+    seed: bigint('seed', { mode: 'number' }),
+    status: text('status').default('COMPLETED').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('timetable_runs_user_term_idx').on(table.userId, table.termId)],
+);
+
+export type TimetableRunRecord = typeof timetableRuns.$inferSelect;
+export type NewTimetableRunRecord = typeof timetableRuns.$inferInsert;

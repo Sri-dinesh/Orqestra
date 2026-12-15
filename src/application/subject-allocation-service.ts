@@ -6,7 +6,7 @@ export interface SubjectAllocationItem {
   subjectId: string;
   subjectCode: string;
   subjectName: string;
-  subjectType: 'THEORY' | 'LAB';
+  subjectType: 'THEORY' | 'LAB' | 'ELECTIVE';
   durationPeriods: number;
   targetSessions: number;
   assignedSessions: number;

@@ -1,6 +1,8 @@
-import type { Break, Faculty, Room, SoftConstraintWeights, TimetableEntry } from '../models';
+import type { Break, ElectiveGroup, Faculty, Room, Section, SoftConstraintWeights, TimetableEntry } from '../models';
+import { advisorFacultyIdSet, isFirstPeriodBanned } from '../models';
 import { createSeededRng } from './seeded-rng';
 import { scoreSchedule } from './scoring';
+import type { SolverPolicy } from './solver';
 
 export interface PostPassInput {
   entries: TimetableEntry[];
@@ -20,6 +22,19 @@ export interface PostPassInput {
   /** Hard cap on evaluated neighbor moves. */
   maxEvaluations: number;
   seed: number;
+  /** Phase 3: scheduling policy flags. */
+  policy?: SolverPolicy;
+  /** Phase 3: first teaching slot per day (grid coordinate, accounting for break columns). */
+  firstTeachingSlotByDay: number[];
+  /** Phase 3: set of grid columns that are break columns. */
+  breakColumns: Set<number>;
+  /** Phase 3: faculty lookup by ID. */
+  facultyById?: Map<string, Faculty>;
+  /** Sections, for deriving class-advisor first-period bans (H21). */
+  sections?: Section[];
+  /** Elective groups: a participating section is held at every group slot
+   * (H12), so no ordinary entry may be relocated/swapped into one. */
+  electiveGroups?: ElectiveGroup[];
 }
 
 export interface PostPassResult {
@@ -72,6 +87,9 @@ export function improveSchedule(input: PostPassInput): PostPassResult {
 
   const breaks = input.breaks ?? [];
   const roomsEnabled = (input.rooms ?? []).length > 0;
+  const effectiveFirstTeachingSlotByDay = input.firstTeachingSlotByDay;
+  const effectiveBreakColumns = input.breakColumns;
+  const effectiveFacultyById = input.facultyById ?? new Map(input.faculty.map((f) => [f.id, f]));
 
   /** True when [start, start + duration) on `day` overlaps any break. */
   const overlapsBreak = (day: number, startPeriod: number, durationPeriods: number): boolean => {
@@ -103,9 +121,36 @@ export function improveSchedule(input: PostPassInput): PostPassResult {
     return false;
   };
 
+  // H12: elective slots block every participating section. The solver
+  // records those blocks only in its occupancy index (elective entries
+  // carry the representative section), so the post-pass must gate moves
+  // itself — section-collision checks alone would happily relocate a
+  // class into a basket slot. Blocked slots are derived from the
+  // immovable ELECTIVE entries (grid coordinates), keyed by group.
+  const electiveSlotsByGroup = new Map<string, Set<number>>();
+  for (const e of entries) {
+    if (e.kind !== 'ELECTIVE' || !e.electiveGroupId) continue;
+    if (!electiveSlotsByGroup.has(e.electiveGroupId)) electiveSlotsByGroup.set(e.electiveGroupId, new Set());
+    electiveSlotsByGroup.get(e.electiveGroupId)!.add(e.startPeriod);
+  }
+  const electiveBlocked = (entry: TimetableEntry, day: number, startPeriod: number): boolean => {
+    void day;
+    const groups = input.electiveGroups ?? [];
+    if (groups.length === 0) return false;
+    const end = startPeriod + entry.durationPeriods;
+    for (const g of groups) {
+      if (!(g.sectionsEligible ?? []).includes(entry.sectionId)) continue;
+      for (const p of electiveSlotsByGroup.get(g.id) ?? []) {
+        if (startPeriod < p + 1 && p < end) return true;
+      }
+    }
+    return false;
+  };
+
   /** Does `entry` fit at (day, start) given all other entries? */
   const fits = (entry: TimetableEntry, day: number, startPeriod: number, ignoreId: string): boolean => {
     if (overlapsBreak(day, startPeriod, entry.durationPeriods)) return false;
+    if (electiveBlocked(entry, day, startPeriod)) return false;
     for (const other of entries) {
       if (other.id === ignoreId || other.id === entry.id) continue;
       if (other.dayIndex !== day) continue;
@@ -143,6 +188,54 @@ export function improveSchedule(input: PostPassInput): PostPassResult {
         return false;
       }
     }
+
+    // Phase 3: cadence check (H18) — at least one free period between
+    // consecutive classes for this faculty on this day.
+    if (input.policy?.enforceCadence) {
+      const facultyPeriods = new Set<number>();
+      for (const other of entries) {
+        if (other.id === ignoreId || other.id === entry.id) continue;
+        if (other.facultyId !== entry.facultyId || other.dayIndex !== day) continue;
+        for (let p = other.startPeriod; p < other.startPeriod + other.durationPeriods; p++) {
+          facultyPeriods.add(p);
+        }
+      }
+      // Periods covered by the candidate move.
+      for (let p = startPeriod; p < startPeriod + entry.durationPeriods; p++) {
+        facultyPeriods.add(p);
+      }
+      const prevStart = startPeriod - 1;
+      const nextStart = startPeriod + entry.durationPeriods;
+      const gapOk =
+        (prevStart < 0 || !facultyPeriods.has(prevStart) || effectiveBreakColumns.has(prevStart)) &&
+        (nextStart >= input.periodsPerDay || !facultyPeriods.has(nextStart) || effectiveBreakColumns.has(nextStart));
+      if (!gapOk) return false;
+    }
+
+    // Phase 3: per-faculty daily load limit (H22) — prevent overloading a faculty member.
+    if (input.policy?.enforceDailyLoadLimit) {
+      const f = effectiveFacultyById.get(entry.facultyId);
+      if (f?.maxPeriodsPerDay !== null) {
+        let load = 0;
+        for (const other of entries) {
+          if (other.id === ignoreId || other.id === entry.id) continue;
+          if (other.facultyId === entry.facultyId && other.dayIndex === day) {
+            load += other.durationPeriods;
+          }
+        }
+        load += entry.durationPeriods;
+        if (f?.maxPeriodsPerDay != null && load > f.maxPeriodsPerDay) return false;
+      }
+    }
+
+    // Phase 3: first-period ban (H21) for advisors/HODs/principals (derived).
+    if (input.policy?.enforceFirstPeriodBans) {
+      const f = effectiveFacultyById.get(entry.facultyId);
+      if (f && isFirstPeriodBanned(f, advisorFacultyIdSet(input.sections ?? [])) && startPeriod === (effectiveFirstTeachingSlotByDay[day] ?? effectiveFirstTeachingSlotByDay[0] ?? 0)) {
+        return false;
+      }
+    }
+
     return true;
   };
 
@@ -151,6 +244,8 @@ export function improveSchedule(input: PostPassInput): PostPassResult {
 
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
+      // CDC / elective / FREE_CLASS entries are immovable (H03, H12, §7.9).
+      if (e.isFixed || e.kind === 'CDC' || e.kind === 'ELECTIVE' || e.kind === 'FREE_CLASS') continue;
       // --- RELOCATE neighbors ---
       for (let day = 0; day < input.workingDaysCount; day++) {
         for (let p = 0; p + e.durationPeriods <= input.periodsPerDay; p++) {
@@ -174,6 +269,7 @@ export function improveSchedule(input: PostPassInput): PostPassResult {
       // --- SWAP neighbors (same section + same duration only) ---
       for (let j = i + 1; j < entries.length; j++) {
         const o = entries[j];
+        if (o.isFixed || o.kind === 'CDC' || o.kind === 'ELECTIVE' || o.kind === 'FREE_CLASS') continue;
         if (o.sectionId !== e.sectionId || o.durationPeriods !== e.durationPeriods) continue;
         evaluatedMoves++;
         if (

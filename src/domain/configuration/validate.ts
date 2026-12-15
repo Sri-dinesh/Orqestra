@@ -1,5 +1,5 @@
 import type { Department, Faculty, Section, Subject } from '../models';
-import { defaultDurationFor } from './normalize';
+import { isValidDuration } from './normalize';
 
 export interface ConfigIssue {
   code: string;
@@ -187,6 +187,10 @@ function validateAssignments(subjects: Subject[]): ConfigIssue[] {
   const issues: ConfigIssue[] = [];
   for (const subject of subjects) {
     if (!subject.active || subject.sessionsPerWeek === 0) continue;
+    // Elective option subjects are taught via the elective group options,
+    // not via eligibleFacultyIds; the option wiring is validated elsewhere.
+    const isElectiveOption = subject.isElective === true || subject.type === 'ELECTIVE';
+    if (isElectiveOption) continue;
     if (subject.eligibleFacultyIds.length === 0) {
       issues.push({
         code: 'SUBJECT_HAS_NO_FACULTY',
@@ -203,12 +207,12 @@ function validateAssignments(subjects: Subject[]): ConfigIssue[] {
         suggestions: ['Mark at least one section as eligible.'],
       });
     }
-    if (subject.durationPeriods !== defaultDurationFor(subject.type)) {
+    if (!isValidDuration(subject.type, subject.durationPeriods)) {
       issues.push({
         code: 'INVALID_SUBJECT_DURATION',
-        message: `Subject "${subject.code}" has an invalid duration for its type (theory=1, lab=2).`,
+        message: `Subject "${subject.code}" has an invalid duration for its type (theory=1, lab=2 or 3).`,
         entityIds: [subject.id],
-        suggestions: ['Reset the subject duration to match its type.'],
+        suggestions: ['Set theory sessions to 1 period and labs to 2 or 3 periods.'],
       });
     }
   }

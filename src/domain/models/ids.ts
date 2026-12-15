@@ -11,6 +11,12 @@ export type SessionUnitId = string;
 export type GenerationJobId = string;
 export type RoomId = string;
 export type BreakId = string;
+export type LabBatchId = string;
+export type ElectiveGroupId = string;
+export type ElectiveOptionId = string;
+export type FixedSessionId = string;
+export type AllotmentId = string;
+export type RunId = string;
 
 export interface Identifiable {
   id: string;

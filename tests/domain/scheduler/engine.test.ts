@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generateTimetable } from '@/domain/scheduler/engine';
+import { generateInstitutionTimetables, generateTimetable } from '@/domain/scheduler/engine';
 import { validateTimetable } from '@/domain/validation/engine';
 import { analyzeFeasibility } from '@/domain/scheduler/feasibility';
 import {
@@ -134,6 +134,37 @@ describe('scheduler engine', () => {
     });
     expect(result.status).toBe('COMPLETED');
     expect(result.timetable?.entries.length).toBe(8);
+  });
+
+  it('solves institution-wide branches with carried faculty occupancy and one run id', () => {
+    const a = datasetMinimal();
+    const b = datasetMinimal();
+    const deptB = { ...b.department, id: 'dept_b', code: 'ECE' };
+    const result = generateInstitutionTimetables({
+      branches: [
+        { department: a.department, sections: a.sections, subjects: a.subjects, faculty: a.faculty, config: a.config },
+        { department: deptB, sections: b.sections, subjects: b.subjects, faculty: b.faculty, config: { ...b.config, sections: b.sections, subjects: b.subjects, faculty: b.faculty } },
+      ],
+      maxDurationMs: 10_000,
+      maxExploredNodes: 2_000_000,
+      cancellation: { isCancelled: () => false },
+      seed: 42,
+    });
+    expect(result.status).toBe('COMPLETED');
+    expect(result.branches).toHaveLength(2);
+    const [first, second] = result.branches;
+    expect(first.result.timetable?.runId).toBe(result.runId);
+    expect(second.result.timetable?.runId).toBe(result.runId);
+    const taken = new Set<string>();
+    for (const branch of result.branches) {
+      for (const e of branch.result.timetable!.entries) {
+        for (let p = e.startPeriod; p < e.startPeriod + e.durationPeriods; p++) {
+          const slot = `${e.facultyId}:${e.dayIndex}:${p}`;
+          expect(taken.has(slot)).toBe(false);
+          taken.add(slot);
+        }
+      }
+    }
   });
 
   it('preflight flags advisory room shortages without blocking generation', () => {

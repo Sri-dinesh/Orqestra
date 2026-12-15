@@ -1,6 +1,7 @@
 import { analyzeFeasibility } from '@/domain/scheduler/feasibility';
 import { MainThreadSchedulerRunner, WebWorkerSchedulerRunner } from '@/scheduler-runtime/scheduler-runner';
 import { buildConfigurationSnapshot } from '@/domain/configuration/normalize';
+import { buildGridLayout } from '@/domain/scheduler/grid-layout';
 import type { CancellationToken } from '@/domain/scheduler/solver';
 import type {
   Break,
@@ -33,6 +34,7 @@ export class GenerationService {
   async generate(input: GenerationRequestInput): Promise<GenerationResult> {
     const { onStage } = input;
     onStage?.('Validating configuration');
+    const layout = buildGridLayout(input.config.periodsPerDay, input.config.breaks);
     const feasibility = analyzeFeasibility({
       department: input.department,
       sections: input.sections,
@@ -40,6 +42,10 @@ export class GenerationService {
       faculty: input.faculty,
       breaks: input.breaks ?? input.config.breaks,
       rooms: input.config.rooms,
+      rankBands: input.config.rankBands,
+      firstTeachingSlotByDay: layout.firstTeachingSlotByDay,
+      gridSlotsPerDay: layout.gridSlotsPerDay,
+      enforceCadence: input.config.hardConstraints.enforceCadence,
     });
     if (feasibility.verdict === 'IMPOSSIBLE_OR_INVALID') {
       return {

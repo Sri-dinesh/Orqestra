@@ -9,6 +9,7 @@ import type {
 import {
   validateCollisions,
   validateConfigurationConsistency,
+  validateElectiveGroups,
   validateLaboratories,
   validateRequirements,
   validateStructureAndReferences,
@@ -16,6 +17,12 @@ import {
   validateRooms,
   validateBreaks,
   validateFatigueAndGaps,
+  validateCadence,
+  validateFirstPeriodBans,
+  validateRankBands,
+  validateInstructorConflicts,
+  validateBatchCollisions,
+  validateFixedInputs,
 } from './rules';
 import type { ValidationContext } from './rules';
 import { buildGridLayout, toGridBreaks } from '../scheduler/grid-layout';
@@ -56,6 +63,13 @@ export function validateTimetable(
     ...validateRooms(ctx),
     ...validateBreaks(ctx),
     ...validateFatigueAndGaps(ctx),
+    ...validateElectiveGroups(ctx),
+    ...validateCadence(ctx),
+    ...validateFirstPeriodBans(ctx),
+    ...validateRankBands(ctx),
+    ...validateInstructorConflicts(ctx),
+    ...validateBatchCollisions(ctx),
+    ...validateFixedInputs(ctx),
   ];
 
   const hardConflicts = conflicts.filter((c) => c.severity === 'ERROR');
@@ -102,6 +116,15 @@ export function validateEntryPlacement(
       c.entryIds.some((id) => affectedEntryIds.includes(id)),
     ),
     ...validateFatigueAndGaps(ctx).filter((c) =>
+      c.entryIds.some((id) => affectedEntryIds.includes(id)),
+    ),
+    ...validateCadence(ctx).filter((c) =>
+      c.entryIds.some((id) => affectedEntryIds.includes(id)),
+    ),
+    ...validateFirstPeriodBans(ctx).filter((c) =>
+      c.entryIds.some((id) => affectedEntryIds.includes(id)),
+    ),
+    ...validateFixedInputs(ctx).filter((c) =>
       c.entryIds.some((id) => affectedEntryIds.includes(id)),
     ),
   ];

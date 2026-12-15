@@ -7,10 +7,38 @@ import type {
   TimetableConfiguration,
 } from '../models';
 import type { WorkingDay } from '../enums';
+import { advisorFacultyIdSet, isFirstPeriodBanned } from '../models';
 
 /** Default duration derived from subject type. */
 export function defaultDurationFor(type: Subject['type']): number {
   return type === 'LAB' ? 2 : 1;
+}
+
+export const MIN_LAB_DURATION = 2;
+export const MAX_LAB_DURATION = 3;
+
+/**
+ * Whether a duration is legal for the subject type (§4.1): theory is always
+ * exactly 1 period, labs are 2 or 3 consecutive periods.
+ */
+export function isValidDuration(type: Subject['type'], durationPeriods: number): boolean {
+  if (type === 'LAB') {
+    return (
+      Number.isInteger(durationPeriods) &&
+      durationPeriods >= MIN_LAB_DURATION &&
+      durationPeriods <= MAX_LAB_DURATION
+    );
+  }
+  return durationPeriods === 1;
+}
+
+/**
+ * Clamp a user-entered duration to a legal value for the type. Falls back to
+ * the type default rather than silently rewriting a valid 3-period lab (§4.1).
+ */
+export function normalizeDurationFor(type: Subject['type'], durationPeriods: number): number {
+  if (isValidDuration(type, durationPeriods)) return durationPeriods;
+  return defaultDurationFor(type);
 }
 
 /** Normalize user-entered subject values into a canonical record. */
@@ -19,7 +47,7 @@ export function normalizeSubject(input: Subject): Subject {
     ...input,
     code: input.code.trim().toUpperCase(),
     name: input.name.trim(),
-    durationPeriods: defaultDurationFor(input.type),
+    durationPeriods: normalizeDurationFor(input.type, input.durationPeriods),
     eligibleFacultyIds: dedupe(input.eligibleFacultyIds),
     eligibleSectionIds: dedupe(input.eligibleSectionIds),
   };
@@ -77,7 +105,16 @@ export function computeConfigurationFingerprint(
     periodsPerDay: config.periodsPerDay,
     sections: config.sections
       .filter((s) => s.active)
-      .map((s) => ({ id: s.id, reqs: sortedReqs(s) }))
+      .map((s) => ({
+        id: s.id,
+        reqs: sortedReqs(s),
+        year: s.year,
+        room: s.roomId ?? null,
+        roomBinding: s.roomBindingMode ?? null,
+        advisor: s.classAdvisorFacultyId ?? null,
+        batches: (s.labBatches ?? []).map((b) => `${b.name}:${b.studentCount}`).sort(),
+        finalYear: s.isFinalYear ?? false,
+      }))
       .sort((a, b) => a.id.localeCompare(b.id)),
     subjects: config.subjects
       .filter((s) => s.active)
@@ -86,6 +123,11 @@ export function computeConfigurationFingerprint(
         type: s.type,
         duration: s.durationPeriods,
         sections: [...s.eligibleSectionIds].sort(),
+        batchMode: s.batchMode ?? null,
+        batchesPerSection: s.labBatchesPerSection ?? null,
+        labInstructors: [...(s.labInstructorIds ?? [])].sort(),
+        elective: s.isElective ?? false,
+        electiveGroup: s.electiveGroupId ?? null,
       }))
       .sort((a, b) => a.id.localeCompare(b.id)),
     faculty: config.faculty
@@ -94,8 +136,67 @@ export function computeConfigurationFingerprint(
         id: f.id,
         subjects: [...f.subjectIds].sort(),
         maxWeek: f.maxPeriodsPerWeek,
+        minWeek: f.minPeriodsPerWeek ?? null,
+        rank: f.rank ?? null,
+        staffKind: f.staffKind ?? null,
+        departments: [...(f.departmentIds ?? [])].sort(),
+        hod: f.isHod ?? false,
+        principal: f.isPrincipal ?? false,
+        availabilityMode: f.availabilityMode ?? null,
+        blockFirst: f.blockFirstPeriod ?? false,
+        availability: [...f.availability]
+          .map((w) => `${w.dayIndex}:${w.startPeriod}+${w.durationPeriods}`)
+          .sort(),
       }))
       .sort((a, b) => a.id.localeCompare(b.id)),
+    rooms: [...config.rooms]
+      .filter((r) => r.active)
+      .map((r) => ({ id: r.id, type: r.type, capacity: r.capacity }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    breaks: [...config.breaks]
+      .map((b) => `${b.dayIndex ?? 'ALL'}:${b.startPeriod}+${b.durationPeriods}`)
+      .sort(),
+    allotments: [...(config.teachingAllotments ?? [])]
+      .map((a) => `${a.sectionId}|${a.subjectId}|${a.facultyId}|${a.weeklyHours}|${a.isPrimary}`)
+      .sort(),
+    fixedSessions: [...(config.fixedSessions ?? [])]
+      .map((f) => `${f.sectionId}|${f.subjectId}|${f.facultyId}|${f.roomId ?? ''}|${f.dayIndex}:${f.startPeriod}+${f.durationPeriods}`)
+      .sort(),
+    electiveGroups: [...(config.electiveGroups ?? [])]
+      .map((g) => ({
+        id: g.id,
+        slots: [...g.slotPositions].sort((a, b) => a - b),
+        sections: [...g.sectionsEligible].sort(),
+        options: g.options
+          .map((o) => `${o.subjectId}|${o.facultyId}|${o.roomId ?? ''}|${o.capacity}`)
+          .sort(),
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+    hardConstraints: config.hardConstraints,
+    rankBands: (config.rankBands ?? [])
+      .map((b) => ({
+        rank: b.rank ?? null,
+        minPeriods: b.minPeriodsPerWeek,
+        maxPeriods: b.maxPeriodsPerWeek,
+      }))
+      .sort((a, b) => (a.rank ?? '').localeCompare(b.rank ?? '')),
+    firstPeriodBans: config.faculty
+      .filter((f) => f.active && isFirstPeriodBanned(f, advisorFacultyIdSet(config.sections)))
+      .map((f) => f.id)
+      .sort(),
+    hardConstraintFlags: {
+      enforceCadence: config.hardConstraints.enforceCadence ?? false,
+      enforceFirstPeriodBans: config.hardConstraints.enforceFirstPeriodBans ?? false,
+      enforceRankBands: config.hardConstraints.enforceRankBands ?? false,
+      enforceDailyLoadLimit: config.hardConstraints.enforceDailyLoadLimit ?? false,
+      enforceAllotment: config.hardConstraints.enforceAllotment ?? false,
+      allocateFinalYearFreeClasses: config.hardConstraints.allocateFinalYearFreeClasses ?? false,
+    },
+    cadence: {
+      maxConsecutiveTheory: config.generationSettings.maxConsecutiveTheory,
+      maxGapsPerDay: config.generationSettings.maxGapsPerDay,
+      maxSessionsPerSubjectPerDay: config.generationSettings.maxSessionsPerSubjectPerDay,
+    },
   };
   return hashString(stableStringify(relevant));
 }

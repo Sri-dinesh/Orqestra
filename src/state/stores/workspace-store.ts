@@ -12,6 +12,9 @@ import type {
   Timetable,
   Room,
   Break,
+  TeachingAllotment,
+  FixedSession,
+  ElectiveGroup,
 } from '@/domain/models';
 import { EMPTY_COLLEGE_DETAILS } from '@/domain/models';
 import type { WorkingDay } from '@/domain/enums';
@@ -35,6 +38,12 @@ export interface WorkspaceState {
   timetables: Timetable[];
   rooms: Room[];
   breaks: Break[];
+  /** Manual faculty-hour binding (imported or edited). */
+  teachingAllotments: TeachingAllotment[];
+  /** Pre-placed CDC classes. */
+  fixedSessions: FixedSession[];
+  /** Parallel elective groups. */
+  electiveGroups: ElectiveGroup[];
   activeDepartmentId: string | null;
   activeTimetableId: string | null;
   persistenceStatus: 'IDLE' | 'SAVING' | 'SAVED' | 'ERROR' | 'OFFLINE';
@@ -79,6 +88,13 @@ export interface WorkspaceState {
   updateBreak: (id: string, patch: Partial<Break>) => void;
   removeBreak: (id: string) => void;
 
+  /** Replace the whole allotment set for the active department (import/clear). */
+  replaceAllotments: (departmentId: string, allotments: TeachingAllotment[]) => void;
+  upsertFixedSession: (session: FixedSession) => void;
+  removeFixedSession: (id: string) => void;
+  upsertElectiveGroup: (group: ElectiveGroup) => void;
+  removeElectiveGroup: (id: string) => void;
+
   replaceAll: (payload: {
     departments: Department[];
     sections: Section[];
@@ -87,6 +103,9 @@ export interface WorkspaceState {
     timetables: Timetable[];
     rooms?: Room[];
     breaks?: Break[];
+    teachingAllotments?: TeachingAllotment[];
+    fixedSessions?: FixedSession[];
+    electiveGroups?: ElectiveGroup[];
     activeDepartmentId: string | null;
     activeTimetableId?: string | null;
     generationSettingsOverrides?: Record<string, Partial<GenerationSettingsOverrides>>;
@@ -110,6 +129,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   timetables: [],
   rooms: [],
   breaks: [],
+  teachingAllotments: [],
+  fixedSessions: [],
+  electiveGroups: [],
   activeDepartmentId: null,
   activeTimetableId: null,
   persistenceStatus: 'IDLE',
@@ -148,13 +170,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     })),
 
   clearDepartmentResources: (id) =>
-    set((s) => ({
+    set((s) => {
+      const sectionIds = new Set(s.sections.filter((item) => item.departmentId === id).map((item) => item.id));
+      return {
       sections: s.sections.filter((item) => item.departmentId !== id),
       subjects: s.subjects.filter((item) => item.departmentId !== id),
       faculty: s.faculty.filter((item) => item.departmentId !== id),
       timetables: s.timetables.filter((item) => item.departmentId !== id),
       rooms: s.rooms.filter((item) => item.departmentId !== id),
       breaks: s.breaks.filter((item) => item.departmentId !== id),
+      teachingAllotments: s.teachingAllotments.filter((item) => !sectionIds.has(item.sectionId)),
+      fixedSessions: s.fixedSessions.filter((item) => !sectionIds.has(item.sectionId)),
+      electiveGroups: s.electiveGroups.filter((item) => item.departmentId !== id),
       activeTimetableId:
         s.activeTimetableId && s.timetables.some((item) => item.id === s.activeTimetableId && item.departmentId === id)
           ? null
@@ -162,7 +189,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       generationSettingsOverrides: Object.fromEntries(
         Object.entries(s.generationSettingsOverrides).filter(([departmentId]) => departmentId !== id),
       ),
-    })),
+      };
+    }),
 
   removeDepartment: (id) =>
     set((s) => {
@@ -174,6 +202,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         s.activeTimetableId && !nextTimetables.some((timetable) => timetable.id === s.activeTimetableId)
           ? nextTimetables.find((timetable) => timetable.departmentId === nextActiveDepartmentId)?.id ?? null
           : s.activeTimetableId;
+      const removedSectionIds = new Set(
+        s.sections.filter((item) => item.departmentId === id).map((item) => item.id),
+      );
 
       return {
         departments: nextDepartments,
@@ -183,6 +214,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         timetables: nextTimetables,
         rooms: s.rooms.filter((item) => item.departmentId !== id),
         breaks: s.breaks.filter((item) => item.departmentId !== id),
+        teachingAllotments: s.teachingAllotments.filter((item) => !removedSectionIds.has(item.sectionId)),
+        fixedSessions: s.fixedSessions.filter((item) => !removedSectionIds.has(item.sectionId)),
+        electiveGroups: s.electiveGroups.filter((item) => item.departmentId !== id),
         activeDepartmentId: nextActiveDepartmentId,
         activeTimetableId: nextActiveTimetableId,
         generationSettingsOverrides: Object.fromEntries(
@@ -223,6 +257,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       subjects: s.subjects.map((subject) => ({
         ...subject,
         eligibleSectionIds: subject.eligibleSectionIds.filter((sectionId) => sectionId !== id),
+      })),
+      teachingAllotments: s.teachingAllotments.filter((allotment) => allotment.sectionId !== id),
+      fixedSessions: s.fixedSessions.filter((session) => session.sectionId !== id),
+      electiveGroups: s.electiveGroups.map((group) => ({
+        ...group,
+        sectionsEligible: group.sectionsEligible.filter((sectionId) => sectionId !== id),
       })),
     }));
     return { blocked: false, reason: null };
@@ -372,6 +412,45 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({ breaks: state.breaks.map((b) => (b.id === id ? { ...b, ...patch } : b)) })),
   removeBreak: (id) => set((state) => ({ breaks: state.breaks.filter((b) => b.id !== id) })),
 
+  replaceAllotments: (departmentId, allotments) =>
+    set((s) => {
+      const sectionIds = new Set(
+        s.sections.filter((section) => section.departmentId === departmentId).map((section) => section.id),
+      );
+      return {
+        teachingAllotments: [
+          ...s.teachingAllotments.filter((allotment) => !sectionIds.has(allotment.sectionId)),
+          ...allotments,
+        ],
+      };
+    }),
+
+  upsertFixedSession: (session) =>
+    set((s) => {
+      const exists = s.fixedSessions.some((item) => item.id === session.id);
+      return {
+        fixedSessions: exists
+          ? s.fixedSessions.map((item) => (item.id === session.id ? session : item))
+          : [...s.fixedSessions, session],
+      };
+    }),
+
+  removeFixedSession: (id) =>
+    set((s) => ({ fixedSessions: s.fixedSessions.filter((item) => item.id !== id) })),
+
+  upsertElectiveGroup: (group) =>
+    set((s) => {
+      const exists = s.electiveGroups.some((item) => item.id === group.id);
+      return {
+        electiveGroups: exists
+          ? s.electiveGroups.map((item) => (item.id === group.id ? group : item))
+          : [...s.electiveGroups, group],
+      };
+    }),
+
+  removeElectiveGroup: (id) =>
+    set((s) => ({ electiveGroups: s.electiveGroups.filter((item) => item.id !== id) })),
+
   replaceAll: (payload) =>
     set((s) => ({
       ...payload,
@@ -382,6 +461,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       timetables: payload.timetables ?? [],
       rooms: payload.rooms ?? [],
       breaks: payload.breaks ?? [],
+      teachingAllotments: payload.teachingAllotments ?? [],
+      fixedSessions: payload.fixedSessions ?? [],
+      electiveGroups: payload.electiveGroups ?? [],
       activeTimetableId: payload.activeTimetableId ?? null,
       generationSettingsOverrides: payload.generationSettingsOverrides ?? {},
       collegeDetails: payload.collegeDetails ?? EMPTY_COLLEGE_DETAILS,

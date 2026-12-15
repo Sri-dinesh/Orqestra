@@ -11,6 +11,7 @@ import {
   breaks,
   timetables,
   generationAuditLogs,
+  timetableRuns,
   institutionMembers,
   memberInvitations,
 } from '@/db/schema';
@@ -139,6 +140,18 @@ describe('Relational Database Schema (Neon Postgres + Drizzle ORM)', () => {
     expect(cols.status).toBeDefined();
     expect(cols.createdAt).toBeDefined();
     expect(cols.updatedAt).toBeDefined();
+  });
+
+  it('stores generation seeds as bigint (unsigned 32-bit exceeds int4 max)', () => {
+    // createDefaultSeed() returns >>> 0 values in [0, 2^32); ~half exceed
+    // Postgres integer max 2147483647 and previously failed the audit-log
+    // insert with code 22003.
+    const logCols = getTableColumns(generationAuditLogs);
+    expect(logCols.seed).toBeDefined();
+    expect(logCols.seed.columnType).toBe('PgBigInt53');
+    const runCols = getTableColumns(timetableRuns);
+    expect(runCols.seed).toBeDefined();
+    expect(runCols.seed.columnType).toBe('PgBigInt53');
   });
 
   it('configures memberInvitations with secure tokens, roles, and expiry', () => {
