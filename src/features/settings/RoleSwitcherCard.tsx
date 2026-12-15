@@ -14,15 +14,19 @@ export function RoleSwitcherCard() {
   const setMembership = useWorkspaceStore((s) => s.setMembership);
   const departments = useWorkspaceStore((s) => s.departments);
   const facultyList = useWorkspaceStore((s) => s.faculty);
+  const sections = useWorkspaceStore((s) => s.sections);
   const showToast = useEditorStore((s) => s.showToast);
 
   const currentRole = membership?.role ?? 'ADMIN';
-  const [selectedRole, setSelectedRole] = useState<'ADMIN' | 'HOD' | 'FACULTY'>(currentRole);
+  const [selectedRole, setSelectedRole] = useState<'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT'>(currentRole);
   const [selectedDeptId, setSelectedDeptId] = useState<string>(
     membership?.departmentId || departments[0]?.id || '',
   );
   const [selectedFacultyId, setSelectedFacultyId] = useState<string>(
     membership?.facultyId || '',
+  );
+  const [selectedSectionId, setSelectedSectionId] = useState<string>(
+    membership?.sectionId || sections[0]?.id || '',
   );
   const [isSaving, setIsSaving] = useState(false);
 
@@ -37,6 +41,7 @@ export function RoleSwitcherCard() {
         role: roleToApply,
         departmentId: roleToApply === 'HOD' ? selectedDeptId : (selectedDeptId || null),
         facultyId: roleToApply === 'FACULTY' ? (selectedFacultyId || null) : null,
+        sectionId: roleToApply === 'STUDENT' ? (selectedSectionId || null) : null,
       });
 
       setMembership(res.membership);
@@ -175,6 +180,70 @@ export function RoleSwitcherCard() {
               </p>
             </div>
           </div>
+
+          {/* Additional institutional roles */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setSelectedRole('PRINCIPAL')}
+              className={`rounded-md border p-3 text-left transition-all ${
+                selectedRole === 'PRINCIPAL'
+                  ? 'border-purple-500 bg-purple-50 dark:bg-purple-950/30'
+                  : 'border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] hover:border-[#d3d7dd]'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-purple-600" />
+                <span className="text-xs font-semibold text-[#121417] dark:text-[#ececec]">Principal</span>
+                {selectedRole === 'PRINCIPAL' && <Check className="ml-auto w-3.5 h-3.5 text-purple-600" />}
+              </div>
+              <p className="mt-1.5 text-[11px] text-[#5b616b] dark:text-[#a1a1a6]">
+                Institution-wide read access with publish approval; no department administration.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedRole('STUDENT')}
+              className={`rounded-md border p-3 text-left transition-all ${
+                selectedRole === 'STUDENT'
+                  ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/30'
+                  : 'border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] hover:border-[#d3d7dd]'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-sky-600" />
+                <span className="text-xs font-semibold text-[#121417] dark:text-[#ececec]">Student</span>
+                {selectedRole === 'STUDENT' && <Check className="ml-auto w-3.5 h-3.5 text-sky-600" />}
+              </div>
+              <p className="mt-1.5 text-[11px] text-[#5b616b] dark:text-[#a1a1a6]">
+                Read-only access scoped to the student's own section timetable.
+              </p>
+            </button>
+          </div>
+
+          {selectedRole === 'STUDENT' && (
+            <div className="rounded-md border border-[#e1e4e8] bg-[#f6f7f8] p-3 space-y-1.5">
+              <label className="block text-xs font-semibold text-[#121417]">
+                Assigned Section *
+              </label>
+              <select
+                value={selectedSectionId}
+                onChange={(e) => setSelectedSectionId(e.target.value)}
+                className="w-full rounded-md border border-[#e1e4e8] bg-white px-3 py-1.5 text-xs text-[#121417] shadow-xs focus:border-[#3b6fe0] focus:outline-none"
+              >
+                <option value="">Select a section</option>
+                {sections.map((sec) => (
+                  <option key={sec.id} value={sec.id}>
+                    {sec.name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-[#5b616b]">
+                Student access is limited to this section's timetable.
+              </p>
+            </div>
+          )}
 
           {/* Dynamic Context Fields */}
           {selectedRole === 'HOD' && (

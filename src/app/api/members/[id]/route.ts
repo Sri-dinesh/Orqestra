@@ -86,15 +86,17 @@ export async function PATCH(
       role?: InstitutionRole;
       departmentId?: string | null;
       facultyId?: string | null;
+      sectionId?: string | null;
     }>(request, 256 * 1024);
 
     const {
       role,
       departmentId,
       facultyId,
+      sectionId,
     } = body;
 
-    if (role && !['ADMIN', 'HOD', 'FACULTY'].includes(role)) {
+    if (role && !['ADMIN', 'HOD', 'PRINCIPAL', 'FACULTY', 'STUDENT'].includes(role)) {
       return Response.json({ error: 'Invalid role specified.' }, { status: 400 });
     }
 
@@ -104,6 +106,7 @@ export async function PATCH(
         ...(role ? { role } : {}),
         ...(departmentId !== undefined ? { departmentId } : {}),
         ...(facultyId !== undefined ? { facultyId } : {}),
+        ...(sectionId !== undefined ? { sectionId } : {}),
         updatedAt: new Date(),
       })
       .where(

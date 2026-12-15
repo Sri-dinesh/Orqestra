@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
+import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload } from 'jose';
 import { and, eq, sql } from 'drizzle-orm';
 import { getDatabase } from '@/db';
 import { institutionMembers, type InstitutionRole } from '@/db/schema';
@@ -17,7 +17,7 @@ function getRemoteJwks() {
   const authBaseUrl = process.env.NEON_AUTH_BASE_URL;
   if (!authBaseUrl) throw new Error('NEON_AUTH_BASE_URL is not configured.');
 
-  const jwksUrl = process.env.NEON_AUTH_JWKS_URL ?? `${authBaseUrl.replace(/\/$/, '')}/jwt`;
+  const jwksUrl = process.env.NEON_AUTH_JWKS_URL ?? `${authBaseUrl.replace(/\/$/, '')}/.well-known/jwks.json`;
   remoteJwks = createRemoteJWKSet(new URL(jwksUrl));
   return remoteJwks;
 }
@@ -49,6 +49,13 @@ function claimAsString(payload: JWTPayload, key: string): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+function unauthorized(message: string): Response {
+  return new Response(JSON.stringify({ error: message }), {
+    status: 401,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 export async function requireAuthenticatedUser(request: Request): Promise<AuthenticatedUser> {
   const token = getAuthTokenFromRequest(request);
   if (!token) {
@@ -61,29 +68,30 @@ export async function requireAuthenticatedUser(request: Request): Promise<Authen
   // Strategy A: JWT Verification (if token is 3-part compact JWS format)
   if (token.split('.').length === 3) {
     try {
-      const jwks = getRemoteJwks();
-      let verifiedPayload: JWTPayload | null = null;
-      try {
-        const issuer = process.env.NEON_AUTH_ISSUER;
-        const verification = issuer ? { issuer } : {};
-        const res = await jwtVerify(token, jwks, verification);
-        verifiedPayload = res.payload;
-      } catch {
-        // Issuer claim may differ in trailing slash/protocol; verify against official Neon JWKS keys
-        const res = await jwtVerify(token, jwks);
-        verifiedPayload = res.payload;
-      }
-
-      if (verifiedPayload?.sub) {
+      const { payload } = await jwtVerify(token, getRemoteJwks());
+      // The project-specific JWKS URL pins signature verification to this
+      // Neon Auth instance. Neon may issue JWTs with an issuer URL that differs
+      // from the configured API base URL, so issuer string equality is not a
+      // reliable session check here.
+      if (payload.sub) {
         return {
-          id: verifiedPayload.sub,
-          email: claimAsString(verifiedPayload, 'email'),
-          name: claimAsString(verifiedPayload, 'name'),
+          id: payload.sub,
+          email: claimAsString(payload, 'email'),
+          name: claimAsString(payload, 'name'),
         };
       }
     } catch (jwtError) {
-      console.warn('JWT verification failed; checking session store fallback:', jwtError);
+      if (jwtError instanceof errors.JWTExpired) {
+        // The browser can refresh a still-valid Better Auth session and retry
+        // once. Looking up this JWT in the opaque session-token column only
+        // adds latency and cannot make an expired JWT valid again.
+        throw unauthorized('Authentication token expired. Refresh the session and retry.');
+      }
+      console.warn('Neon Auth JWT verification failed:', jwtError);
+      throw unauthorized('Invalid or expired authentication session.');
     }
+
+    throw unauthorized('Invalid authentication token.');
   }
 
   // Strategy B: Database Session Verification (Direct Neon Auth table check)
@@ -123,6 +131,7 @@ export async function requireAuthenticatedUser(request: Request): Promise<Authen
           Authorization: `Bearer ${token}`,
           Cookie: `better-auth.session_token=${token}`,
         },
+        signal: AbortSignal.timeout(2500),
       });
 
       if (response.ok) {
@@ -155,6 +164,8 @@ export interface InstitutionalContext {
   role: InstitutionRole;
   departmentId: string | null;
   facultyId: string | null;
+  /** STUDENT members are scoped to one section. */
+  sectionId: string | null;
   isOwner: boolean;
 }
 
@@ -185,6 +196,7 @@ export async function resolveInstitutionalContext(
         role: membership.role,
         departmentId: membership.departmentId,
         facultyId: membership.facultyId,
+        sectionId: membership.sectionId ?? null,
         isOwner: membership.institutionId === user.id,
       };
     }
@@ -196,6 +208,7 @@ export async function resolveInstitutionalContext(
         role: 'ADMIN',
         departmentId: null,
         facultyId: null,
+        sectionId: null,
         isOwner: true,
       };
     }
@@ -226,6 +239,7 @@ export async function resolveInstitutionalContext(
       role: membership.role,
       departmentId: membership.departmentId,
       facultyId: membership.facultyId,
+      sectionId: membership.sectionId ?? null,
       isOwner: membership.institutionId === user.id,
     };
   }
@@ -237,6 +251,7 @@ export async function resolveInstitutionalContext(
     role: 'ADMIN',
     departmentId: null,
     facultyId: null,
+    sectionId: null,
     isOwner: true,
   };
 }
@@ -261,6 +276,7 @@ export function assertDepartmentAccess(
   departmentId: string,
 ): void {
   if (context.role === 'ADMIN') return;
+  if (context.role === 'PRINCIPAL') return; // institution-wide read + publish approval
 
   if (context.role === 'HOD') {
     if (context.departmentId === departmentId) return;
@@ -288,6 +304,7 @@ export function assertFacultyAccess(
 ): void {
   if (context.role === 'ADMIN') return;
   if (context.role === 'HOD') return;
+  if (context.role === 'PRINCIPAL') return;
 
   if (context.role === 'FACULTY') {
     if (context.facultyId === facultyId) return;
@@ -307,4 +324,24 @@ export function assertFacultyAccess(
     }),
     { status: 403, headers: { 'Content-Type': 'application/json' } },
   );
+}
+
+/**
+ * STUDENT members may only read their own section. ADMIN, HOD, PRINCIPAL and
+ * FACULTY may read any section subject to their own scoping rules.
+ */
+export function assertSectionAccess(
+  context: InstitutionalContext,
+  sectionId: string,
+): void {
+  if (context.role === 'STUDENT') {
+    if (context.sectionId === sectionId) return;
+    throw new Response(
+      JSON.stringify({
+        error: 'Access denied. Students may only view their own section timetable.',
+        code: 'SECTION_ACCESS_DENIED',
+      }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
 }

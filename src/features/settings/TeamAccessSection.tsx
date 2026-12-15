@@ -30,7 +30,7 @@ export function TeamAccessSection() {
   const [members, setMembers] = useState<InstitutionMemberDto[]>([]);
   const [invitations, setInvitations] = useState<MemberInvitationDto[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string>('');
-  const [currentRole, setCurrentRole] = useState<'ADMIN' | 'HOD' | 'FACULTY'>('ADMIN');
+  const [currentRole, setCurrentRole] = useState<'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT'>('ADMIN');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -88,7 +88,7 @@ export function TeamAccessSection() {
 
   async function handleRoleChange(
     member: InstitutionMemberDto,
-    newRole: 'ADMIN' | 'HOD' | 'FACULTY',
+    newRole: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT',
   ) {
     if (member.role === newRole) return;
     setActionId(member.id);
@@ -213,14 +213,16 @@ export function TeamAccessSection() {
                               onChange={(e) =>
                                 void handleRoleChange(
                                   member,
-                                  e.target.value as 'ADMIN' | 'HOD' | 'FACULTY',
+                                  e.target.value as 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT',
                                 )
                               }
                               className="rounded-md border border-[#e1e4e8] bg-white px-2 py-1 text-xs text-[#121417] shadow-xs focus:border-[#3b6fe0] focus:outline-none"
                             >
                               <option value="ADMIN">ADMIN · Dean/Committee</option>
                               <option value="HOD">HOD · Department Head</option>
+                              <option value="PRINCIPAL">PRINCIPAL · Institution Head</option>
                               <option value="FACULTY">FACULTY · Teaching Staff</option>
+                              <option value="STUDENT">STUDENT · Section Read-Only</option>
                             </select>
                           ) : (
                             <span

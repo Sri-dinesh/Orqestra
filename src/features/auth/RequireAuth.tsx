@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, type ReactNode } from 'react';
 import { Navigate, Outlet, useLocation, Link } from 'react-router-dom';
 import { RefreshCw, LogIn, ShieldAlert } from 'lucide-react';
 import { BrandLogo } from '@/components/ui/BrandLogo';
@@ -31,30 +31,14 @@ function AuthLoading() {
 }
 
 function AuthBootstrap({ userId, children }: { userId: string; children: ReactNode }) {
-  const [status, setStatus] = useState<'LOADING' | 'READY'>('LOADING');
-
   usePersistence(userId);
 
   useEffect(() => {
-    let active = true;
     void syncCurrentUser()
-      .then(() => {
-        if (active) setStatus('READY');
-      })
       .catch((error: unknown) => {
-        // Authentication has already succeeded. The profile sync is an
-        // application bootstrap task and must not lock a user out while the
-        // timetable workspace is local-backed.
         console.warn('Orqestra profile sync is unavailable; continuing in local workspace mode.', error);
-        if (active) setStatus('READY');
       });
-
-    return () => {
-      active = false;
-    };
   }, [userId]);
-
-  if (status === 'LOADING') return <AuthLoading />;
 
   return <>{children}</>;
 }

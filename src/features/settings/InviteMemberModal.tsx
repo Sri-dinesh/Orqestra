@@ -14,12 +14,14 @@ interface InviteMemberModalProps {
 export function InviteMemberModal({ isOpen, onClose, onInvited }: InviteMemberModalProps) {
   const departments = useWorkspaceStore((s) => s.departments);
   const facultyList = useWorkspaceStore((s) => s.faculty);
+  const sections = useWorkspaceStore((s) => s.sections);
   const showToast = useEditorStore((s) => s.showToast);
 
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<'ADMIN' | 'HOD' | 'FACULTY'>('FACULTY');
+  const [role, setRole] = useState<'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT'>('FACULTY');
   const [departmentId, setDepartmentId] = useState<string>(departments[0]?.id ?? '');
   const [facultyId, setFacultyId] = useState<string>('');
+  const [sectionId, setSectionId] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,6 +50,11 @@ export function InviteMemberModal({ isOpen, onClose, onInvited }: InviteMemberMo
       return;
     }
 
+    if (role === 'STUDENT' && !sectionId) {
+      setError('A Section must be assigned for a Student.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const invitation = await inviteColleague({
@@ -55,6 +62,7 @@ export function InviteMemberModal({ isOpen, onClose, onInvited }: InviteMemberMo
         role,
         departmentId: departmentId || undefined,
         facultyId: role === 'FACULTY' && facultyId ? facultyId : undefined,
+        sectionId: role === 'STUDENT' && sectionId ? sectionId : undefined,
       });
 
       setCreatedInvite(invitation);
@@ -159,6 +167,10 @@ export function InviteMemberModal({ isOpen, onClose, onInvited }: InviteMemberMo
                     ? '👑 Institution Admin'
                     : createdInvite.role === 'HOD'
                     ? '🏛️ Head of Department'
+                    : createdInvite.role === 'PRINCIPAL'
+                    ? '🏫 Principal'
+                    : createdInvite.role === 'STUDENT'
+                    ? '🎓 Student'
                     : '📚 Teaching Faculty (Read-Only)'}
                 </span>
               </div>
@@ -223,7 +235,7 @@ export function InviteMemberModal({ isOpen, onClose, onInvited }: InviteMemberMo
             </Field>
 
             <Field label="Institutional Role *">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setRole('ADMIN')}
@@ -265,6 +277,34 @@ export function InviteMemberModal({ isOpen, onClose, onInvited }: InviteMemberMo
                   <span className="text-xs">Faculty</span>
                   <span className="text-[10px] text-[#5b616b] font-normal">Read-Only</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRole('PRINCIPAL')}
+                  className={`flex flex-col items-center justify-center gap-1 rounded-md border p-2 text-center transition ${
+                    role === 'PRINCIPAL'
+                      ? 'border-purple-600 bg-purple-50 text-purple-800 font-semibold shadow-xs'
+                      : 'border-[#e1e4e8] bg-white text-[#5b616b] hover:bg-[#f6f7f8]'
+                  }`}
+                >
+                  <Shield className="w-3.5 h-3.5 text-purple-600" />
+                  <span className="text-xs">Principal</span>
+                  <span className="text-[10px] text-[#5b616b] font-normal">Institution Head</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRole('STUDENT')}
+                  className={`flex flex-col items-center justify-center gap-1 rounded-md border p-2 text-center transition ${
+                    role === 'STUDENT'
+                      ? 'border-sky-600 bg-sky-50 text-sky-800 font-semibold shadow-xs'
+                      : 'border-[#e1e4e8] bg-white text-[#5b616b] hover:bg-[#f6f7f8]'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5 text-sky-600" />
+                  <span className="text-xs">Student</span>
+                  <span className="text-[10px] text-[#5b616b] font-normal">Section Scoped</span>
+                </button>
               </div>
             </Field>
 
@@ -291,6 +331,25 @@ export function InviteMemberModal({ isOpen, onClose, onInvited }: InviteMemberMo
                       </option>
                     ))
                   )}
+                </select>
+              </Field>
+            )}
+
+            {/* Student Section Scope */}
+            {role === 'STUDENT' && (
+              <Field label="Assigned Section *">
+                <select
+                  value={sectionId}
+                  onChange={(e) => setSectionId(e.target.value)}
+                  className="w-full rounded-md border border-[#e1e4e8] bg-white px-2.5 py-1.5 text-xs text-[#121417] shadow-xs focus:border-[#3b6fe0] focus:outline-none"
+                  required
+                >
+                  <option value="">Select a section</option>
+                  {sections.map((sec) => (
+                    <option key={sec.id} value={sec.id}>
+                      {sec.name}
+                    </option>
+                  ))}
                 </select>
               </Field>
             )}

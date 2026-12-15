@@ -30,6 +30,7 @@ export async function POST(request: Request): Promise<Response> {
       role?: InstitutionRole;
       departmentId?: string | null;
       facultyId?: string | null;
+      sectionId?: string | null;
     }>(request, 512 * 1024);
 
     const {
@@ -37,6 +38,7 @@ export async function POST(request: Request): Promise<Response> {
       role = 'FACULTY',
       departmentId = null,
       facultyId = null,
+      sectionId = null,
     } = body;
 
     const trimmedEmail = email?.trim().toLowerCase();
@@ -47,9 +49,16 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    if (!['ADMIN', 'HOD', 'FACULTY'].includes(role)) {
+    if (!['ADMIN', 'HOD', 'PRINCIPAL', 'FACULTY', 'STUDENT'].includes(role)) {
       return Response.json(
-        { error: 'Invalid role. Must be ADMIN, HOD, or FACULTY.' },
+        { error: 'Invalid role. Must be ADMIN, HOD, PRINCIPAL, FACULTY, or STUDENT.' },
+        { status: 400 },
+      );
+    }
+
+    if (role === 'STUDENT' && !sectionId) {
+      return Response.json(
+        { error: 'A Section must be assigned when inviting a STUDENT.' },
         { status: 400 },
       );
     }
@@ -93,6 +102,7 @@ export async function POST(request: Request): Promise<Response> {
           role,
           departmentId,
           facultyId,
+          sectionId,
           status: 'ACTIVE',
           createdAt: now,
           updatedAt: now,
@@ -123,6 +133,7 @@ export async function POST(request: Request): Promise<Response> {
         role,
         departmentId,
         facultyId,
+        sectionId,
         invitedBy: context.user.id,
         token,
         status: 'PENDING',
@@ -135,6 +146,7 @@ export async function POST(request: Request): Promise<Response> {
           role,
           departmentId,
           facultyId,
+          sectionId,
           token,
           status: 'PENDING',
           expiresAt,
