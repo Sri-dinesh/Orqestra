@@ -1,6 +1,14 @@
 import { MigrationError } from '@/domain/errors';
-import { APPLICATION_VERSION, SCHEMA_VERSION } from '@/domain/policies';
+import {
+  APPLICATION_VERSION,
+  DEFAULT_GENERATION_SETTINGS,
+  DEFAULT_HARD_CONSTRAINTS,
+  DEFAULT_SOFT_WEIGHTS,
+  SCHEMA_VERSION,
+} from '@/domain/policies';
+import { computeConfigurationFingerprint } from '@/domain/configuration/normalize';
 import type { PersistedWorkspace } from '../workspace-document';
+import type { TimetableConfiguration } from '@/domain/models';
 
 type MigrationFn = (data: Record<string, unknown>) => Record<string, unknown>;
 
@@ -128,6 +136,152 @@ const MIGRATIONS: Record<number, MigrationFn> = {
               : `Timetable ${index + 1}`,
           description: typeof t['description'] === 'string' ? t['description'] : '',
         })),
+      },
+    };
+  },
+  /**
+   * v5 → v6: data foundation for the allotment/CDC/elective model.
+   * - New collections default to empty.
+   * - Sections resolve their homeroom (roomNo → roomId) and advisor
+   *   (name → faculty id); unmatched values are reported, never dropped.
+   * - Faculty get rank/staff-kind/load-band/availability-mode defaults.
+   * - Existing timetable entries get kind/priority/isFixed defaults.
+   */
+  6: (d) => {
+    const payload = (d['payload'] ?? d) as Record<string, unknown>;
+    const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+    const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
+
+    const rooms = arr(payload['rooms']);
+    const faculty = arr(payload['faculty']);
+    const roomKey = (code: string) => code.toLowerCase();
+    const nameKey = (name: string) => name.toLowerCase();
+    const roomByCode = new Map<string, string>();
+    for (const r of rooms) {
+      const code = str(r['code']);
+      if (code) roomByCode.set(roomKey(code), str(r['id']));
+    }
+    const facultyByName = new Map<string, string>();
+    for (const f of faculty) {
+      const name = str(f['name']);
+      if (name) facultyByName.set(nameKey(name), str(f['id']));
+    }
+
+    const unresolvedRoomNos: string[] = [];
+    const unresolvedAdvisors: string[] = [];
+
+    const sections = arr(payload['sections']).map((s) => {
+      const roomNo = str(s['roomNo']);
+      const resolvedRoomId = s['roomId'] ?? (roomNo ? roomByCode.get(roomKey(roomNo)) ?? null : null);
+      if (!resolvedRoomId && roomNo) unresolvedRoomNos.push(roomNo);
+
+      const advisor = str(s['classAdvisor']);
+      const resolvedAdvisorId =
+        s['classAdvisorFacultyId'] ?? (advisor ? facultyByName.get(nameKey(advisor)) ?? null : null);
+      if (!resolvedAdvisorId && advisor) unresolvedAdvisors.push(advisor);
+
+      const year = typeof s['year'] === 'number' ? (s['year'] as number) : 1;
+      return {
+        ...s,
+        roomId: resolvedRoomId,
+        roomBindingMode: s['roomBindingMode'] ?? (resolvedRoomId ? 'FIXED_HOMEROOM' : 'AUTO'),
+        classAdvisorFacultyId: resolvedAdvisorId,
+        labBatches: Array.isArray(s['labBatches']) ? s['labBatches'] : [],
+        isFinalYear: typeof s['isFinalYear'] === 'boolean' ? s['isFinalYear'] : year >= 4,
+      };
+    });
+
+    const subjects = arr(payload['subjects']).map((s) => ({
+      ...s,
+      labInstructorIds: Array.isArray(s['labInstructorIds']) ? s['labInstructorIds'] : [],
+      isElective: typeof s['isElective'] === 'boolean' ? s['isElective'] : s['type'] === 'ELECTIVE',
+      preferredRoomIds: Array.isArray(s['preferredRoomIds']) ? s['preferredRoomIds'] : [],
+    }));
+
+    const migratedFaculty = faculty.map((f) => ({
+      ...f,
+      rank: f['rank'] ?? null,
+      staffKind: f['staffKind'] ?? 'TEACHING',
+      departmentIds: Array.isArray(f['departmentIds'])
+        ? f['departmentIds']
+        : [f['departmentId']].filter(Boolean),
+      isHod: typeof f['isHod'] === 'boolean' ? f['isHod'] : false,
+      isPrincipal: typeof f['isPrincipal'] === 'boolean' ? f['isPrincipal'] : false,
+      minPeriodsPerWeek: f['minPeriodsPerWeek'] ?? null,
+      availabilityMode: f['availabilityMode'] ?? 'WINDOWS',
+      blockFirstPeriod: typeof f['blockFirstPeriod'] === 'boolean' ? f['blockFirstPeriod'] : false,
+    }));
+
+    const departments = arr(payload['departments']);
+    const breaks = arr(payload['breaks']);
+    const teachingAllotments = Array.isArray(payload['teachingAllotments']) ? payload['teachingAllotments'] : [];
+    const fixedSessions = Array.isArray(payload['fixedSessions']) ? payload['fixedSessions'] : [];
+    const electiveGroups = Array.isArray(payload['electiveGroups']) ? payload['electiveGroups'] : [];
+
+    // Stored timetables keep their snapshot, but its fingerprint must include
+    // the new scheduling inputs so "stale" stays meaningful after migration.
+    const fingerprintFor = (departmentId: string): string | null => {
+      const department = departments.find((d) => d['id'] === departmentId);
+      if (!department) return null;
+      const config = {
+        workingDays: department['workingDays'] ?? [],
+        periodsPerDay: department['periodsPerDay'] ?? 1,
+        periodDefinitions: [],
+        sections: sections.filter((s) => (s as Record<string, unknown>)['departmentId'] === departmentId),
+        subjects: subjects.filter((s) => (s as Record<string, unknown>)['departmentId'] === departmentId),
+        faculty: migratedFaculty.filter((f) => (f as Record<string, unknown>)['departmentId'] === departmentId),
+        rooms,
+        breaks,
+        hardConstraints: DEFAULT_HARD_CONSTRAINTS,
+        softWeights: DEFAULT_SOFT_WEIGHTS,
+        generationSettings: DEFAULT_GENERATION_SETTINGS,
+        teachingAllotments,
+        fixedSessions,
+        electiveGroups,
+      } as unknown as TimetableConfiguration;
+      return computeConfigurationFingerprint(config);
+    };
+
+    const timetables = arr(payload['timetables']).map((t) => {
+      const entries = arr(t['entries']).map((e) => {
+        const duration = typeof e['durationPeriods'] === 'number' ? (e['durationPeriods'] as number) : 1;
+        return {
+          ...e,
+          kind: e['kind'] ?? (duration > 1 ? 'LAB_BATCH' : 'CLASS'),
+          priorityTier: e['priorityTier'] ?? 'CLASS',
+          isFixed: typeof e['isFixed'] === 'boolean' ? e['isFixed'] : false,
+        };
+      });
+      const departmentId = str(t['departmentId']);
+      const fingerprint = departmentId ? fingerprintFor(departmentId) : null;
+      const snapshot = t['configurationSnapshot'] as Record<string, unknown> | undefined;
+      return {
+        ...t,
+        generationScope: t['generationScope'] ?? 'DEPARTMENT',
+        runId: t['runId'] ?? null,
+        configurationSnapshot:
+          snapshot && fingerprint ? { ...snapshot, fingerprint } : snapshot,
+        entries,
+      };
+    });
+
+    return {
+      ...d,
+      payload: {
+        ...payload,
+        sections,
+        subjects,
+        faculty: migratedFaculty,
+        timetables,
+        teachingAllotments,
+        fixedSessions,
+        electiveGroups,
+        migrationReport:
+          payload['migrationReport'] ?? {
+            schemaVersion: SCHEMA_VERSION,
+            unresolvedRoomNos: [...new Set(unresolvedRoomNos)],
+            unresolvedAdvisors: [...new Set(unresolvedAdvisors)],
+          },
       },
     };
   },

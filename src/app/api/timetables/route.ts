@@ -11,7 +11,8 @@ import {
   resolveInstitutionalContext,
   assertDepartmentAccess,
 } from '@/auth/server';
-import type { GenerationMetrics, Timetable } from '@/domain/models';
+import type { GenerationMetrics } from '@/domain/models';
+import { timetableSchema } from '@/domain/schemas';
 import { enforceRateLimit, parseJsonBody, createErrorResponse } from '@/lib/api-security';
 
 export const dynamic = 'force-dynamic';
@@ -23,22 +24,27 @@ export async function POST(request: Request): Promise<Response> {
     const context = await resolveInstitutionalContext(request);
     const database = getDatabase();
     const body = await parseJsonBody<{
-      timetable?: Timetable;
+      timetable?: unknown;
       termId?: string;
       auditMetrics?: GenerationMetrics | null;
     }>(request, 8 * 1024 * 1024);
 
-    const {
-      timetable,
-      auditMetrics,
-    } = body;
+    const { auditMetrics } = body;
 
-    if (!timetable || !timetable.departmentId) {
+    const parsedTimetable = timetableSchema.safeParse(body.timetable);
+    if (!parsedTimetable.success) {
       return Response.json(
-        { error: 'Valid timetable and departmentId are required.' },
+        {
+          error: 'The timetable payload is invalid.',
+          details: parsedTimetable.error.issues.map((issue) => ({
+            path: issue.path.join('.'),
+            message: issue.message,
+          })),
+        },
         { status: 400 },
       );
     }
+    const timetable = parsedTimetable.data;
 
     // Enforce role-based departmental access
     assertDepartmentAccess(context, timetable.departmentId);
@@ -95,21 +101,18 @@ export async function POST(request: Request): Promise<Response> {
       .where(and(eq(departments.userId, context.institutionId), eq(departments.id, timetable.departmentId)));
 
     if (!existingDept) {
-      await database
-        .insert(departments)
-        .values({
-          id: timetable.departmentId,
-          userId: context.institutionId,
-          termId,
-          code: timetable.departmentId.toUpperCase().slice(0, 10),
-          name: `Department ${timetable.departmentId}`,
-          workingDays: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
-          periodsPerDay: 6,
-          status: 'CONFIGURED',
-          createdAt: now,
-          updatedAt: now,
-        })
-        .onConflictDoNothing();
+      return Response.json(
+        { error: 'Department must be saved to the workspace before its timetable.' },
+        { status: 409 },
+      );
+    }
+
+    const [existingTimetable] = await database
+      .select({ userId: timetables.userId })
+      .from(timetables)
+      .where(eq(timetables.id, timetable.id));
+    if (existingTimetable && existingTimetable.userId !== context.institutionId) {
+      return Response.json({ error: 'Timetable identifier is already in use.' }, { status: 409 });
     }
 
     // 4. Upsert the current timetable. Multiple timetables are allowed per department.
@@ -129,6 +132,8 @@ export async function POST(request: Request): Promise<Response> {
         validationSummary: timetable.validationSummary,
         generationMetadata: timetable.generationMetadata,
         versionHistory: timetable.versionHistory ?? [],
+        runId: timetable.runId ?? null,
+        generationScope: timetable.generationScope ?? 'DEPARTMENT',
         createdAt: timetable.createdAt ? new Date(timetable.createdAt) : now,
         updatedAt: now,
       })
@@ -144,6 +149,10 @@ export async function POST(request: Request): Promise<Response> {
           validationSummary: timetable.validationSummary,
           generationMetadata: timetable.generationMetadata,
           versionHistory: timetable.versionHistory ?? [],
+          termId,
+          departmentId: timetable.departmentId,
+          runId: timetable.runId ?? null,
+          generationScope: timetable.generationScope ?? 'DEPARTMENT',
           updatedAt: now,
         },
       })
@@ -157,7 +166,9 @@ export async function POST(request: Request): Promise<Response> {
           userId: context.institutionId,
           termId,
           departmentId: timetable.departmentId,
-          seed: auditMetrics.seed,
+          // Normalize any signed seed input to the unsigned 32-bit range
+          // the PRNG uses (bigint column stores the full range).
+          seed: auditMetrics.seed >>> 0,
           status: timetable.status,
           durationMs: auditMetrics.durationMs,
           nodesExplored: auditMetrics.exploredNodes,

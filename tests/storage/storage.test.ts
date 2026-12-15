@@ -117,7 +117,7 @@ describe('storage service', () => {
     expect(service.load().status).toBe('CORRUPT');
   });
 
-  it('migrates v3 teaching-unaware grids to the current schema (v5)', () => {
+  it('migrates v3 teaching-unaware grids to the current schema', () => {
     const { payload } = makeWorkspace();
     // Old semantics: 7 grid slots including lunch at grid index 3.
     const v3 = {
@@ -138,7 +138,7 @@ describe('storage service', () => {
     const outcome = service.load();
     expect(outcome.status).toBe('LOADED');
     const migrated = outcome.workspace!;
-    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.schemaVersion).toBe(6);
     // Lunch is excluded from the count; its column stays 4th.
     expect(migrated.payload.departments[0].periodsPerDay).toBe(6);
     expect(migrated.payload.breaks).toMatchObject([
@@ -147,6 +147,95 @@ describe('storage service', () => {
       { id: 'brk_asm', startPeriod: 4 },
     ]);
     expect(migrated.payload.rooms).toEqual([]);
+  });
+
+  it('migrates a v5 workspace to the data-foundation schema (v6)', () => {
+    const { ds, payload } = makeWorkspace();
+    const v5 = {
+      schemaVersion: 5,
+      applicationVersion: '1.0.0',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      payload: {
+        ...payload,
+        rooms: [
+          {
+            id: 'room_101',
+            departmentId: ds.department.id,
+            code: '101',
+            name: 'Room 101',
+            capacity: 60,
+            type: 'THEORY',
+            active: true,
+          },
+        ],
+        sections: [
+          {
+            ...ds.sections[0],
+            roomNo: '101',
+            classAdvisor: 'Advisor Person',
+          },
+        ],
+        faculty: [
+          {
+            ...ds.faculty[0],
+            name: 'Advisor Person',
+          },
+        ],
+        breaks: [],
+      },
+    };
+    adapter.setRaw(JSON.stringify(v5));
+
+    const outcome = service.load();
+    expect(outcome.status).toBe('LOADED');
+    const migrated = outcome.workspace!;
+    expect(migrated.schemaVersion).toBe(6);
+
+    const section = migrated.payload.sections[0];
+    expect(section.roomId).toBe('room_101');
+    expect(section.roomBindingMode).toBe('FIXED_HOMEROOM');
+    expect(section.classAdvisorFacultyId).toBe(ds.faculty[0].id);
+    expect(section.isFinalYear).toBe(false);
+
+    const faculty = migrated.payload.faculty[0];
+    expect(faculty.staffKind).toBe('TEACHING');
+    expect(faculty.departmentIds).toEqual([ds.department.id]);
+    expect(faculty.blockFirstPeriod).toBe(false);
+
+    expect(migrated.payload.teachingAllotments).toEqual([]);
+    expect(migrated.payload.fixedSessions).toEqual([]);
+    expect(migrated.payload.electiveGroups).toEqual([]);
+    expect(migrated.payload.migrationReport).toEqual({
+      schemaVersion: 6,
+      unresolvedRoomNos: [],
+      unresolvedAdvisors: [],
+    });
+  });
+
+  it('reports unresolved homerooms and advisors during migration', () => {
+    const { ds, payload } = makeWorkspace();
+    adapter.setRaw(
+      JSON.stringify({
+        schemaVersion: 5,
+        applicationVersion: '1.0.0',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        payload: {
+          ...payload,
+          rooms: [],
+          sections: [{ ...ds.sections[0], roomNo: '999', classAdvisor: 'Nobody' }],
+          breaks: [],
+        },
+      }),
+    );
+    const migrated = service.load().workspace!;
+    expect(migrated.payload.sections[0].roomId).toBeNull();
+    expect(migrated.payload.sections[0].roomBindingMode).toBe('AUTO');
+    expect(migrated.payload.migrationReport).toMatchObject({
+      unresolvedRoomNos: ['999'],
+      unresolvedAdvisors: ['Nobody'],
+    });
   });
 
   it('exports and imports the workspace', () => {
