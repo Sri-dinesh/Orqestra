@@ -31,7 +31,7 @@ function AuthLoading() {
 }
 
 function AuthBootstrap({ userId, children }: { userId: string; children: ReactNode }) {
-  usePersistence(userId);
+  const isWorkspaceReady = usePersistence(userId);
 
   useEffect(() => {
     void syncCurrentUser()
@@ -40,7 +40,7 @@ function AuthBootstrap({ userId, children }: { userId: string; children: ReactNo
       });
   }, [userId]);
 
-  return <>{children}</>;
+  return isWorkspaceReady ? <>{children}</> : <AuthLoading />;
 }
 
 function RequireAuthContent({ children }: { children: ReactNode }) {

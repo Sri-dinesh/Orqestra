@@ -1,8 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '@/state/stores/workspace-store';
 import { StorageService } from '@/storage';
 import type { PersistedWorkspace, PersistedWorkspacePayload } from '@/storage/workspace-document';
-import type { LoadOutcome } from '@/storage';
 import { LocalStorageAdapter } from '@/storage/adapters/local-storage-adapter';
 import { fetchCloudWorkspace, saveCloudWorkspace } from '@/storage/cloud-sync';
 import { getActiveTermId, syncTermsFromCloud } from '@/storage/term-manager';
@@ -38,9 +37,9 @@ export function getStorageService(namespace = activeStorageNamespace): StorageSe
  * Fast local-storage load on mount, background authoritative sync from Neon Postgres,
  * debounced cloud persistence, and automatic local-to-cloud migration.
  */
-export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
-  const outcomeRef = useRef<LoadOutcome | null>(null);
+export function usePersistence(namespace = 'anonymous'): boolean {
   const state = useWorkspaceStore();
+  const [isWorkspaceReady, setIsWorkspaceReady] = useState(namespace === 'anonymous');
   const bootstrappedNamespaceRef = useRef<string | null>(null);
   const cloudHydratedRef = useRef(namespace === 'anonymous');
   const workspaceBootstrapCompleteRef = useRef(namespace === 'anonymous');
@@ -52,13 +51,13 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
   useEffect(() => {
     if (bootstrappedNamespaceRef.current === namespace) return;
     bootstrappedNamespaceRef.current = namespace;
+    setIsWorkspaceReady(namespace === 'anonymous');
     cloudHydratedRef.current = namespace === 'anonymous';
     workspaceBootstrapCompleteRef.current = namespace === 'anonymous';
 
     // 1. Instant local-storage cache hydration
     const service = getStorageService(namespace);
     const outcome = service.load();
-    outcomeRef.current = outcome;
 
     if (outcome.workspace) {
       useWorkspaceStore.getState().replaceAll({
@@ -102,6 +101,7 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
           // Keep local edits available if cloud auth/network is unavailable, but
           // do not send them to Neon until an authoritative workspace was read.
           workspaceBootstrapCompleteRef.current = true;
+          setIsWorkspaceReady(true);
           return;
         }
 
@@ -211,6 +211,7 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
           useWorkspaceStore.getState().setPersistenceStatus('SAVED');
         }
         workspaceBootstrapCompleteRef.current = true;
+        setIsWorkspaceReady(true);
       });
     }
   }, [namespace]);
@@ -330,7 +331,7 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
     };
   }, []);
 
-  return outcomeRef.current;
+  return isWorkspaceReady;
 }
 
 async function fetchCloudWorkspaceWithRetry(termId: string) {
