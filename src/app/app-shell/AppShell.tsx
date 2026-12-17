@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
-import { Keyboard, Menu, Search, X } from 'lucide-react';
+import { Menu, Search, X } from 'lucide-react';
 import { useWorkspaceStore } from '@/state/stores/workspace-store';
 import { AccountMenu } from '@/features/auth/AccountMenu';
 import { BrandLogo } from '@/components/ui/BrandLogo';
@@ -115,19 +115,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </kbd>
                 </button>
 
-                {/* Keyboard Shortcuts Trigger */}
-                <button
-                  type="button"
-                  onClick={() => setShortcutsModalOpen(true)}
-                  className="hidden sm:flex items-center gap-1.5 px-2 py-1 text-xs text-[#5b616b] dark:text-[#a1a1a6] bg-[#f6f7f8] dark:bg-[#111112] border border-[#e1e4e8] dark:border-[#2a2a2d] hover:border-[#3b6fe0] dark:hover:border-[#7aa2f7] hover:bg-[#eef0f2] dark:hover:bg-[#232326] rounded-md transition-all cursor-pointer shrink-0"
-                  title="Keyboard Shortcuts (?)"
-                  aria-label="Open Keyboard Shortcuts Guide"
-                >
-                  <Keyboard className="w-3.5 h-3.5 text-[#5b616b] dark:text-[#a1a1a6]" />
-                  <kbd className="inline-flex items-center rounded border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] px-1 py-0.2 text-[9px] font-mono text-[#5b616b] dark:text-[#a1a1a6]">
-                    ?
-                  </kbd>
-                </button>
               </div>
 
               {/* Desktop Navigation */}
