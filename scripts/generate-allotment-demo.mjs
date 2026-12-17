@@ -29,7 +29,8 @@
  * Faculty allotment: a branch pool rotates over ALL core subjects, but
  * assignment is GREEDY least-loaded (ties rotate). Every branch has ten
  * core faculty per section/year, keeping assigned loads within cadence
- * capacity. Weekly faculty limits are 4..24; rank bands remain optional.
+ * capacity. Weekly maximum is 24; minimums remain blank to avoid artificial
+ * underload constraints in a generated demonstration dataset.
  *
  * Labs are PARALLEL (2 batches, one 2-period block counted once for load)
  * and need a lab room per session: lab sessions/week per branch =
@@ -88,20 +89,77 @@ const ELECTIVE_FACULTY_PER_BRANCH = 3;
 
 // ------------------------------------------------------------ subject plans
 
+const CORE_CURRICULA = {
+  CSE: [
+    ['Digital Logic Design', 'Data Structures', 'Object-Oriented Programming'],
+    ['Computer Organization', 'Database Management Systems', 'Operating Systems'],
+    ['Design and Analysis of Algorithms', 'Computer Networks', 'Software Engineering'],
+    ['Machine Learning', 'Cloud Computing', 'Distributed Systems'],
+  ],
+  CSD: [
+    ['Design Foundations', 'Programming for Interaction', 'Visual Communication'],
+    ['Human-Computer Interaction', 'Interaction Design', 'Digital Product Design'],
+    ['Service Design', 'Inclusive Design', 'Design Research Methods'],
+    ['Experience Strategy', 'Design Systems', 'Emerging Interfaces'],
+  ],
+  CSM: [
+    ['Python Programming', 'Data Structures', 'Introduction to Artificial Intelligence'],
+    ['Statistical Learning', 'Database Systems', 'Machine Learning'],
+    ['Deep Learning', 'Natural Language Processing', 'Computer Vision'],
+    ['Generative AI', 'MLOps', 'Responsible AI Systems'],
+  ],
+  MEC: [
+    ['Engineering Mechanics', 'Materials Science', 'Thermodynamics'],
+    ['Fluid Mechanics', 'Manufacturing Processes', 'Machine Design'],
+    ['Heat Transfer', 'Dynamics of Machinery', 'CAD/CAM'],
+    ['Finite Element Methods', 'Automotive Engineering', 'Renewable Energy Systems'],
+  ],
+  CIVIL: [
+    ['Surveying', 'Building Materials', 'Engineering Mechanics'],
+    ['Structural Analysis', 'Geotechnical Engineering', 'Fluid Mechanics'],
+    ['Reinforced Concrete Design', 'Transportation Engineering', 'Environmental Engineering'],
+    ['Earthquake Engineering', 'Construction Project Management', 'Sustainable Infrastructure'],
+  ],
+  EEE: [
+    ['Circuit Theory', 'Electrical Machines', 'Electromagnetic Fields'],
+    ['Power Systems', 'Control Systems', 'Power Electronics'],
+    ['Electrical Drives', 'Digital Signal Processing', 'Power System Protection'],
+    ['Smart Grids', 'Electric Vehicle Systems', 'Renewable Power Integration'],
+  ],
+  ECE: [
+    ['Electronic Devices', 'Network Analysis', 'Digital Logic Design'],
+    ['Analog Circuits', 'Signals and Systems', 'Microprocessors'],
+    ['Digital Communication', 'VLSI Design', 'Embedded Systems'],
+    ['Wireless Networks', 'Antenna Engineering', 'Internet of Things'],
+  ],
+};
+
+const LAB_CURRICULA = {
+  CSE: ['Programming', 'Database Systems', 'Networks and Systems'],
+  CSD: ['Design Studio', 'Prototyping', 'User Research'],
+  CSM: ['Python and Data Analysis', 'Machine Learning', 'Deep Learning'],
+  MEC: ['Workshop Practice', 'Manufacturing', 'Thermal Engineering'],
+  CIVIL: ['Surveying', 'Materials Testing', 'Geotechnical Engineering'],
+  EEE: ['Electrical Circuits', 'Machines', 'Power Electronics'],
+  ECE: ['Electronics', 'Communication Systems', 'Embedded Systems'],
+};
+
 function branchSubjects(branch, year) {
   const sem = 2 * year - 1;
+  const core = CORE_CURRICULA[branch][year - 1];
+  const labTitles = LAB_CURRICULA[branch];
   const theory = [
     [`${branch}-T1-Y${year}`, 'Engineering Mathematics', 3],
-    [`${branch}-T2-Y${year}`, `${branch} Core Subject I`, 3],
-    [`${branch}-T3-Y${year}`, `${branch} Core Subject II`, 3],
-    [`${branch}-T4-Y${year}`, `${branch} Core Subject III`, 3],
+    [`${branch}-T2-Y${year}`, core[0], 3],
+    [`${branch}-T3-Y${year}`, core[1], 3],
+    [`${branch}-T4-Y${year}`, core[2], 3],
     [`${branch}-T5-Y${year}`, 'Professional Communication', 3],
     [`${branch}-CDC-Y${year}`, 'Competitive Programming & Aptitude (CDC)', 3],
   ];
   const labs = [
-    [`${branch}-L1-Y${year}`, `${branch} Laboratory I`],
-    [`${branch}-L2-Y${year}`, `${branch} Laboratory II`],
-    [`${branch}-L3-Y${year}`, `${branch} Laboratory III`],
+    [`${branch}-L1-Y${year}`, `${branch} ${labTitles[0]} Laboratory`],
+    [`${branch}-L2-Y${year}`, `${branch} ${labTitles[1]} Laboratory`],
+    [`${branch}-L3-Y${year}`, `${branch} ${labTitles[2]} Laboratory`],
   ];
   return { theory, labs, sem };
 }
@@ -345,6 +403,22 @@ const periodsDemandedPerSection = 6 * 3 + 3 * 2 + DAYS.length * 3;
 if (periodsDemandedPerSection !== DAYS.length * PERIODS_PER_DAY) {
   throw new Error(`Demo workload uses ${periodsDemandedPerSection} of ${DAYS.length * PERIODS_PER_DAY} weekly periods per section.`);
 }
+sheets.push({ name: 'Read Me', rows: [
+  ['ORQESTRA | INSTITUTION TIMETABLE DEMO'],
+  ['Purpose', 'Filled sample workbook for validating imports and generating institution-wide timetables. All names and records are fictional demo data.'],
+  ['Institution', INSTITUTION],
+  ['Academic term', TERM],
+  ['Coverage', `${BRANCHES.length} branches · 4 academic years · ${sectionRows.length} sections`],
+  ['Schedule grid', `${DAYS.length} days × ${PERIODS_PER_DAY} teaching periods = ${DAYS.length * PERIODS_PER_DAY} periods per section each week`],
+  ['Core demand', '6 theory subjects × 3 periods + 3 labs × 2 periods = 24 periods per section each week'],
+  ['Elective demand', '3 elective positions per day × 6 days = 18 periods per section each week'],
+  ['Total demand', `${periodsDemandedPerSection} periods per section each week; core plus electives exactly fills the schedule grid`],
+  ['Import steps', 'Dashboard → Import Allotment Workbook → upload → review validation → confirm import.'],
+  ['After import', 'The application generates one timetable per imported branch, covering that branch’s sections across all four years.'],
+  ['Data sheets', 'Branches · Sections · Faculty · Subjects · Rooms · Allotment · FixedClasses · Electives · Breaks'],
+  ['Faculty note', 'Weekly minimum load is intentionally blank. Weekly maximum is 24 periods; elective teachers are assigned in the Electives sheet.'],
+  ['Room note', 'Theory rooms, labs, and elective halls are assigned per branch. Room capacity exceeds demo section strength.'],
+] });
 sheets.push({ name: 'Config', rows: [
   ['Key', 'Value'],
   ['TEMPLATE_VERSION', TEMPLATE_VERSION],
@@ -404,6 +478,13 @@ sheets.push({ name: 'Lookups', hidden: true, rows: [
 const workbook = XLSX.utils.book_new();
 for (const sheet of sheets) {
   const ws = XLSX.utils.aoa_to_sheet(sheet.rows);
+  ws['!cols'] = Array.from({ length: Math.max(...sheet.rows.map((row) => row.length)) }, (_, col) => {
+    const width = Math.max(...sheet.rows.map((row) => String(row[col] ?? '').length));
+    return { wch: Math.max(12, Math.min(54, width + 2)) };
+  });
+  if (!['Read Me', 'Config', 'Lookups'].includes(sheet.name) && sheet.rows.length > 1) {
+    ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: sheet.rows.length - 1, c: sheet.rows[0].length - 1 } }) };
+  }
   XLSX.utils.book_append_sheet(workbook, ws, sheet.name);
 }
 workbook.Workbook = workbook.Workbook ?? {};
