@@ -597,19 +597,31 @@ export async function PUT(request: Request): Promise<Response> {
       return trimmedName;
     };
     const sectionAliases = new Map<string, string | null>();
+    const sectionAliasesByBranch = new Map<string, string | null>();
     const addSectionAlias = (key: string, id: string) => {
       const current = sectionAliases.get(key);
       sectionAliases.set(key, current === undefined || current === id ? id : null);
     };
+    const addBranchSectionAlias = (key: string, id: string) => {
+      const current = sectionAliasesByBranch.get(key);
+      sectionAliasesByBranch.set(key, current === undefined || current === id ? id : null);
+    };
 
     for (const section of incomingSections) {
-      const department = incomingDepartments.find((item) => item.id === section.departmentId);
+      const rawDepartmentId = section.departmentId.trim().toUpperCase();
+      const department = incomingDepartments.find((item) => item.id === section.departmentId)
+        ?? departmentByCode.get(rawDepartmentId.replace(/^DEPT_/, ''));
       if (!department) continue;
       const base = `${department.id}|${section.year}|`;
       const name = section.name ?? '';
       addSectionAlias(`${base}${normalizeSectionName(name)}`, section.id);
+      addBranchSectionAlias(`${department.code.trim().toUpperCase()}|${section.year}|${normalizeSectionName(name)}`, section.id);
       addSectionAlias(
         `${base}${normalizeSectionName(stripDepartmentPrefix(name, department.code))}`,
+        section.id,
+      );
+      addBranchSectionAlias(
+        `${department.code.trim().toUpperCase()}|${section.year}|${normalizeSectionName(stripDepartmentPrefix(name, department.code))}`,
         section.id,
       );
     }
@@ -644,6 +656,9 @@ export async function PUT(request: Request): Promise<Response> {
       if (legacyMatch) return legacyMatch;
       const match = /^SEC_([^|]+)\|([^|]+)\|(.+)$/i.exec(value);
       if (!match) return value;
+      const naturalKey = `${match[1].trim().toUpperCase()}|${match[2]}|${normalizeSectionName(match[3])}`;
+      const naturalMatch = sectionAliasesByBranch.get(naturalKey);
+      if (naturalMatch) return naturalMatch;
       const department = departmentByCode.get(match[1].trim().toUpperCase());
       if (!department) return value;
       const prefix = `${department.id}|${match[2]}|`;
@@ -660,10 +675,33 @@ export async function PUT(request: Request): Promise<Response> {
       (values ?? []).map((value) => resolveSectionReference(value));
     const normalizedAllotments = ((payload.teachingAllotments as TeachingAllotment[] | undefined) ?? [])
       .map((allotment) => ({ ...allotment, sectionId: resolveSectionReference(allotment.sectionId) }));
-    const normalizedFixedSessions = ((payload.fixedSessions as FixedSession[] | undefined) ?? [])
-      .map((session) => ({ ...session, sectionId: resolveSectionReference(session.sectionId) }));
+    const dedupeRows = <T,>(rows: T[], keyOf: (row: T) => string, merge: (existing: T, duplicate: T) => T): T[] => {
+      const unique = new Map<string, T>();
+      for (const row of rows) {
+        const key = keyOf(row);
+        const existing = unique.get(key);
+        unique.set(key, existing == null ? row : merge(existing, row));
+      }
+      return Array.from(unique.values());
+    };
+    const uniqueAllotments = dedupeRows(
+      normalizedAllotments,
+      (row) => `${row.sectionId}|${row.subjectId}|${row.facultyId}`,
+      (existing, duplicate) => ({
+        ...existing,
+        weeklyHours: Math.max(existing.weeklyHours, duplicate.weeklyHours),
+        isPrimary: existing.isPrimary || duplicate.isPrimary,
+        locked: existing.locked || duplicate.locked,
+      }),
+    );
+    const normalizedFixedSessions = dedupeRows(
+      ((payload.fixedSessions as FixedSession[] | undefined) ?? [])
+        .map((session) => ({ ...session, sectionId: resolveSectionReference(session.sectionId) })),
+      (row) => `${row.sectionId}|${row.dayIndex}|${row.startPeriod}`,
+      (existing, duplicate) => existing.roomId ? existing : duplicate,
+    );
     const normalizedElectiveGroups = ((payload.electiveGroups as ElectiveGroup[] | undefined) ?? [])
-      .map((group) => ({ ...group, sectionsEligible: normalizeSectionReferences(group.sectionsEligible) }));
+      .map((group) => ({ ...group, sectionsEligible: Array.from(new Set(normalizeSectionReferences(group.sectionsEligible))) }));
     const unresolvedSectionIds = [
       ...normalizedAllotments.map((item) => item.sectionId),
       ...normalizedFixedSessions.map((item) => item.sectionId),
@@ -680,7 +718,7 @@ export async function PUT(request: Request): Promise<Response> {
       );
     }
 
-    payload.teachingAllotments = normalizedAllotments;
+    payload.teachingAllotments = uniqueAllotments;
     payload.fixedSessions = normalizedFixedSessions;
     payload.electiveGroups = normalizedElectiveGroups;
     payload.subjects = ((payload.subjects as Subject[] | undefined) ?? []).map((subject) => ({

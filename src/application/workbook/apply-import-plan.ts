@@ -577,11 +577,15 @@ export function applyImportPlan(plan: ImportPlan): ApplyResult {
 
   const sectionIds = applySections(plan.sections);
   const sectionByKey = new Map<string, string>();
+  const currentSectionsById = new Map(useWorkspaceStore.getState().sections.map((section) => [section.id, section]));
   plan.sections.forEach((s, i) => {
     const p = s.payload as Record<string, unknown>;
-    const deptId = String(p.departmentId ?? '');
-    const key = `${deptId}|${String(p.year ?? '')}|${String(p.name ?? '')}`;
     const id = s.workspaceId ?? sectionIds[i];
+    const current = id ? currentSectionsById.get(id) : undefined;
+    const deptId = String(p.departmentId ?? current?.departmentId ?? '');
+    const year = String(p.year ?? current?.year ?? '');
+    const name = String(p.name ?? current?.name ?? '');
+    const key = `${deptId}|${year}|${name}`;
     if (id != null) sectionByKey.set(key, id);
   });
   const sectionSlug = (id: string): { deptId: string; year: string; name: string } | null => {
@@ -714,6 +718,42 @@ export function applyImportPlan(plan: ImportPlan): ApplyResult {
   );
 
   const timetablesStaled = markAffectedTimetablesStale(touchedDepartmentIds);
+
+  // Failed pre-fix imports could leave repeated copies of the same section in
+  // local state. Collapse only identities covered by this workbook, keeping
+  // the section chosen by the import plan and rewriting its references.
+  const sectionReplacements = new Map<string, string>();
+  const importedSectionKeys = new Set(sectionByKey.keys());
+  const latest = useWorkspaceStore.getState();
+  const canonicalForKey = new Map<string, string>();
+  for (const [key, id] of sectionByKey) canonicalForKey.set(key, id);
+  for (const section of latest.sections) {
+    const key = `${section.departmentId}|${section.year}|${section.name}`;
+    if (!importedSectionKeys.has(key)) continue;
+    const canonical = canonicalForKey.get(key);
+    if (canonical && canonical !== section.id) sectionReplacements.set(section.id, canonical);
+  }
+  if (sectionReplacements.size > 0) {
+    const replaceId = (id: string) => sectionReplacements.get(id) ?? id;
+    const unique = <T,>(items: T[], keyOf: (item: T) => string): T[] => {
+      const seen = new Set<string>();
+      return items.filter((item) => {
+        const key = keyOf(item);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    };
+    useWorkspaceStore.setState((current) => ({
+      sections: current.sections.filter((section) => !sectionReplacements.has(section.id)),
+      teachingAllotments: unique(current.teachingAllotments.map((item) => ({ ...item, sectionId: replaceId(item.sectionId) })), (item) => `${item.sectionId}|${item.subjectId}|${item.facultyId}`),
+      fixedSessions: unique(current.fixedSessions.map((item) => ({ ...item, sectionId: replaceId(item.sectionId) })), (item) => `${item.sectionId}|${item.dayIndex}|${item.startPeriod}|${item.subjectId}`),
+      electiveGroups: current.electiveGroups.map((group) => ({ ...group, sectionsEligible: Array.from(new Set(group.sectionsEligible.map(replaceId))) })),
+      subjects: current.subjects.map((subject) => ({ ...subject, eligibleSectionIds: Array.from(new Set(subject.eligibleSectionIds.map(replaceId))) })),
+      faculty: current.faculty.map((member) => ({ ...member, sectionIds: Array.from(new Set(member.sectionIds.map(replaceId))) })),
+      timetables: current.timetables.map((timetable) => ({ ...timetable, entries: timetable.entries.map((entry) => ({ ...entry, sectionId: replaceId(entry.sectionId) })) })),
+    }));
+  }
 
   return {
     departmentsCreated: plan.departments.filter((d) => d.action === 'CREATE').length,

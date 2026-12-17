@@ -314,8 +314,9 @@ export function buildImportPlan(parsed: ParsedWorkbook, workspace: {
   electiveGroups: { id: string; name: string; year: number; semester: number; slotPositions: number[]; options?: { id: string; subjectId: string; facultyId: string; roomId: string | null; capacity: number }[] }[];
 }): ImportPlan {
   const branchToDeptId = branchToDepartmentIdMap(workspace.departments);
+  const departmentCodeById = new Map(workspace.departments.map((department) => [department.id, department.code.toUpperCase()]));
   const secLookup = sectionLookupMap(
-    workspace.sections.map((s) => ({ id: s.id, departmentId: s.departmentId, name: s.name, year: s.year, semester: s.semester, roomNo: s.roomNo, classAdvisor: s.classAdvisor })),
+    workspace.sections.map((s) => ({ id: s.id, departmentId: departmentCodeById.get(s.departmentId) ?? s.departmentId, name: s.name, year: s.year, semester: s.semester, roomNo: s.roomNo, classAdvisor: s.classAdvisor })),
   );
   const subjLookup = subjectLookupMap(workspace.subjects.map((s) => ({ code: s.code, id: s.id })));
   const facLookup = facultyLookupMap(workspace.faculty.map((f) => ({ facultyCode: f.facultyCode, id: f.id })));

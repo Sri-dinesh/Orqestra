@@ -1,18 +1,22 @@
 # Orqestra — Complete Phase Documentation
 
+**Last reviewed:** 17 December 2026
+
+**Status note:** This document distinguishes implemented features from end-to-end flows that still need confirmation. The latest workbook import/save flow is being repaired; it is not currently marked as verified.
+
 ## 📋 Project Overview
 
 **Orqestra** is an intelligent academic timetable generator built with:
 - **Next.js 16 App Router** + React, TypeScript strict, Tailwind v4
 - **Drizzle ORM** + Neon Postgres for data persistence
 - **Zustand** stores for client state management (`src/state/stores/workspace-store.ts`, `editor-store.ts`, `generation-store.ts`)
-- **Vitest** suite: 47 test files / 258 tests (all passing as of Dec 2026)
+- **Vitest** suite: 47 test files / 258 tests (historical project-reported result; not rerun in this documentation update)
 - **XLSX** for spreadsheet import/export; **jsPDF** for PDF exports (`src/application/export-service.ts`)
 - **Pure domain core** in `src/domain` — no React/DB imports
 - Scheduler runs in a Web Worker (`src/workers/scheduler.worker.ts`, `src/scheduler-runtime`)
 
-**Project Status**: Active development with 156 commits (Sep 2026 - Dec 2026)
-**Repository**: https://github.com/sridinesh/orqestra (example)
+**Project Status**: Active development. See [Current Status](#current-status--17-december-2026) for the latest verification and open work.
+**Repository**: Orqestra application repository
 
 ---
 
@@ -21,8 +25,8 @@
 | Phase | Focus | Status | Key Files |
 |-------|-------|--------|-----------|
 | **Phase 1-3** | Core constraints, rank bands, conflict types | ✅ Complete | `src/domain/models/index.ts`, `src/domain/validation/rules.ts` |
-| **Phase 4** | Institution-wide generation, carried occupancy | ✅ Complete | `src/domain/scheduler/engine.ts`, `src/domain/validation/engine.ts` |
-| **Phase 5+6** | Elective groups **integrated** + Cadence, Rank Bands, First-Period Bans | ✅ Complete (fully active) | `src/domain/policies/index.ts`, `src/domain/validation/rules.ts`, `src/domain/scheduler/solver/index.ts`, `src/domain/scheduler/post-pass.ts` |
+| **Phase 4** | Institution-wide generation, carried occupancy | ✅ Implemented | `src/domain/scheduler/engine.ts`, `src/domain/validation/engine.ts` |
+| **Phase 5+6** | Elective groups **integrated** + Cadence, Rank Bands, First-Period Bans | ✅ Implemented (cadence defaults off; see §6.1) | `src/domain/policies/index.ts`, `src/domain/validation/rules.ts`, `src/domain/scheduler/solver/index.ts`, `src/domain/scheduler/post-pass.ts` |
 | **Phase 6+** | Lab batches, two staff per lab, lab duration fixes, institution-wide solve, roles, exports | ✅ Complete | csps.md §7-8, `src/domain/scheduler/free-class.ts`, `src/features/generation/GeneratePage.tsx` |
 
 > **Note**: Phase 5 elective group validation is now fully integrated into the core validation pipeline (Phase 6). The former separate Phase 5 documentation has been merged into this all-phases document.
@@ -133,7 +137,7 @@
 
 ### Test Results (Phase 4+5+6)
 - **258 passed / 0 failed** (47 test files) — the earlier 16 pre-existing TIMEOUT/IMPOSSIBLE failures are resolved after fixing the occupancy indexing bug (day*100+period) and cadence pattern population in `src/domain/scheduler/occupancy.ts`
-- Post-review fixes (Dec 2026): Institution-scope Start gating is per-branch feasible-count (active department's verdict no longer blocks other branches); workbook CDC periods and elective positions are canonicalized to 0-based teaching coordinates at import-plan time (legacy 1-based tolerated only for the unambiguous last-period value); first-time demo import now derives schedulable wiring (department ids, section requirements, subject eligibility, homeroom/option room resolution) from allotments, elective eligible sections are emitted as full `SEC_<branch>|<year>|<name>` keys so they resolve to real ids, and the post-pass refuses moves into elective basket slots (H12) — the filled demo workbook (`orqestra-allotment-demo.xlsx`, incl. FixedClasses CDC rows and the Electives basket at positions 5;6;7) imports and generates a valid 270-entry timetable, pinned by `tests/application/workbook-import.test.ts`
+- Earlier regression coverage includes institution-scope feasibility gating, canonical CDC/elective slot handling, first-time import wiring and elective-slot protection. The latest larger demo workbook import/save flow has since exposed section-reference and duplicate-allotment failures; see [Current Status](#current-status--17-december-2026) before treating live import as verified.
 - **0 new test failures** introduced by Phase 5/6 changes
 - TypeScript: compiles without new errors (only pre-existing TS6133 warnings)
 
@@ -182,10 +186,10 @@ The former Phase 5 (elective groups) and Phase 6 (cadence/rank bands/first-perio
 
 #### 4. Demo Template
 **File**: `public/templates/orqestra-allotment-demo.xlsx`
-- Enterprise college data with 15 faculty, 19 sections
-- Includes electives and free classes for Phase 5 testing
-- Fixed Config sheet with `TEMPLATE_VERSION: 1.0.0`
-- 11 sheets: Config, Branches, Sections, Faculty, Subjects, Rooms, Allotment, FixedClasses, Electives, Breaks, Lookups
+- Institution-scale fictional sample: 7 branches, 84 sections, 303 faculty, 336 subjects, 196 rooms, 756 allotments, 84 CDC fixed classes, 84 elective option rows, and 2 breaks
+- Includes a Read Me sheet, branch-specific course/lab names, filters on data sheets, and `TEMPLATE_VERSION: 1.0.0`
+- Weekly demand is 42 periods per section: 24 core periods plus 18 elective periods; elective positions are scheduled every working day
+- Generator source: `scripts/generate-allotment-demo.mjs`; rebuild with `npm run template:demo`
 
 #### 5. RBAC System (Architecturally Complete)
 - 5 roles: `ADMIN`, `HOD`, `PRINCIPAL`, `FACULTY`, `STUDENT` — STUDENT is scoped to one section (`institution_members.section_id`); PRINCIPAL has institution-wide read access
@@ -457,13 +461,13 @@ Template version asserted on import: `TEMPLATE_VERSION: 1.0.0` (fixed in demo te
 
 ### What's "Complete" vs "Pending" - Clear Summary
 
-**✅ COMPLETE (Active by Default):**
+**✅ IMPLEMENTED (defaults vary by constraint):**
 - Phase 1-3: Core constraints, rank bands, 20+ conflict types
 - Phase 4: Institution-wide generation with carried occupancy
 - Phase 5+6: Elective groups **fully integrated** into validation pipeline
 - Lab batches (parallel/sequential), two staff per lab, 2/3-period lab durations, allotment binding, CDC fixed sessions, elective placement, FREE_CLASS allocator — all implemented and covered by `tests/domain/scheduler/fixed-inputs.test.ts`
 - Institution-wide UI (`generateInstitutionTimetables`, sequential per-branch solves with carried occupancy) and faculty workload XLSX export
-- Demo allotment import fixed end-to-end (parser, header matching, empty-workspace references, id resolution) with regression tests; first-time import derives section requirements + subject eligibility from allotments and resolves elective-section keys, and the filled demo generates a valid timetable end-to-end (270 entries: 18 CDC + 54 elective + 144 theory + 54 lab-batch rows)
+- Workbook parsing, validation, planning, application, and generation wiring are implemented. Current cloud import/save remains under repair; see the current-status section before treating the institution demo import as end-to-end verified.
 - **Phase 6 features**:
   - `enforceCadence: false` (default off, fully wired) — H18; see §6.1
   - `enforceRankBands: true` — H19-H20 rank-based load
@@ -473,7 +477,7 @@ Template version asserted on import: `TEMPLATE_VERSION: 1.0.0` (fixed in demo te
 - RBAC: 5 roles (ADMIN/HOD/PRINCIPAL/FACULTY/STUDENT) architecture complete; STUDENT section-scoped (`assertSectionAccess()`), PRINCIPAL institution-wide
 - TypeScript: compiles without new errors
 - Tests: 258 passed, 0 failures (47 files)
-- Demo template: fixed with `TEMPLATE_VERSION: 1.0.0` and regenerated filled (1 dept / 9 sections / 11 subjects / 40 faculty / 14 rooms / 72 allotments / 18 CDC fixed classes / 1 elective basket of 3 options)
+- Demo workbook: regenerated at institution scale; see the workbook contract and current status sections for its row counts and import state
 
 **🟡 REMAINING (verification / ops — not feature work):**
 - Production build + full-repo lint verification — done in the closing sweep (`next build` exit 0, lint clean, `tsc --noEmit` clean, 258 tests / 47 files passing)
@@ -492,37 +496,57 @@ Template version asserted on import: `TEMPLATE_VERSION: 1.0.0` (fixed in demo te
 
 ---
 
-## 🏁 Final Status
+## Current Status — 17 December 2026
 
-**Project**: Orqestra - Intelligent Academic Timetable Generator
-**Version**: 1.0.0 (APPLICATION_VERSION)
-**Last Updated**: December 2026
-**Repository**: Personal project at `/home/dracarys/Projects/personal-stuff/time-table-generator`
+### Implemented capabilities
 
-**Implementation Status**:
-- ✅ Phase 1-3: Complete (core constraints, rank bands, conflict types)
-- ✅ Phase 4: Complete (institution-wide generation)
-- ✅ Phase 5+6: Complete (elective groups + cadence + rank bands + first-period bans, all active by default)
-- ✅ Phase 6+: Lab duration, institution-wide solve (`generateInstitutionTimetables`), PRINCIPAL/STUDENT roles — implemented; see notes below
+- **Scheduling engine:** constraint-based generation, fixed CDC sessions, elective groups, lab batches and durations, final-year free-class allocation, faculty workload constraints, and institution-wide sequential solves with carried faculty occupancy.
+- **Workspace persistence:** authenticated workspace API backed by Neon/Postgres, atomic request handling, CRUD synchronization, and reference validation. The API checks section, subject, faculty, and room relationships before persistence.
+- **Allotment workbook:** versioned XLSX parsing, validation, row-level review, error-workbook download, import planning, and apply-to-workspace flow.
+- **Generation after import:** successful imports trigger sequential per-department generation in browser Web Workers. Each department timetable covers the included sections and years. This is a browser-worker task, not a server-resident background job.
+- **Timetable views:** section, faculty, room, and master-grid views, with timetable editing and exports.
+- **Navigation:** desktop and mobile navbar contains Dashboard, Departments, and Settings. Workspace/semester switcher, Team, My Schedule, and keyboard button were removed from the navbar; `⌘K` search remains.
+- **Toasts:** success, warning, and error notifications have semantic styling, an icon, dismiss control, responsive placement, and accessible live-region behavior.
+- **Demo workbook:** 7 branches, 84 sections, 303 faculty, 336 subjects, 196 rooms, 756 allotments, 84 CDC fixed-class rows, 84 elective option rows, and 2 breaks. The workbook includes a Read Me sheet, branch-specific course/lab names, and filters on data sheets. Weekly demand is 24 core periods plus 18 elective periods, filling the 42-period grid.
 
-**Code Quality**:
-- ✅ TypeScript: Compiles without new errors (only pre-existing TS6133 warnings)
-- ✅ Tests: 258 passed, 0 failures (47 files)
-- ✅ Database: 6 migrations defined, 19 tables
-- ✅ Documentation: Comprehensive guides created (PHASES_COMPLETE_DOCUMENTATION.md)
-- ✅ No breaking changes to existing functionality
+### Workbook import/save issue in progress
 
-**User-Facing**:
-- ✅ Demo template fixed and ready for upload (no version mismatch)
-- ✅ RBAC roles available (ADMIN/HOD/FACULTY) - first user becomes admin automatically
-- ✅ Phase 6 features enforcing (cadence wired but default off — see §6.1; rank bands and first-period bans active)
-- ✅ Elective group validation integrated and functional
-- ✅ No breaking changes to existing functionality
+The latest institution-scale workbook import has **not yet passed an end-to-end cloud save** in the current workspace. Failures have exposed:
 
-**Key Integration Achievement**:
-All Phase 5 (elective groups) and Phase 6 (cadence H18, rank bands H19-H20, first-period bans H21) features are now **fully integrated** into the core validation and scheduling pipeline through `DEFAULT_HARD_CONSTRAINTS` in `src/domain/policies/index.ts` — with the single exception that `enforceCadence` defaults to `false` (fully wired, opt-in per workspace; see §6.1). The former separate Phase 5 documentation has been merged into this all-phases document.
+1. Section lookup used department IDs while workbook natural keys use branch codes. Matching sections were treated as new, and repeated failed attempts created duplicate sections.
+2. Repeated attempts also produced duplicate allotments that violated the database unique key `(term, section, subject, faculty)`.
+3. The save API rejected unresolved section natural keys before these issues were corrected.
 
-**Verification note (Dec 2026):** the implementation described above is covered by the Vitest suite (258 tests / 47 files, passing), a clean `tsc --noEmit`, full-repo lint, and a production build (`next build`, exit 0). A local live smoke run was also executed against the production build: `GET /api/health` returned `{"status":"ok","db":"healthy"}` (Neon reachable), unauthenticated API routes returned 401 as expected, and headless Chromium rendered `/`, `/auth/sign-in`, `/departments`, and `/profile` with the Orqestra title. A database drill was executed against an ephemeral local Postgres 18 cluster: all six migrations (0000–0005) applied cleanly via both `psql` and `drizzle-kit migrate` (19 tables, 5 `section_id` columns), a `pg_dump`/`pg_restore` round-trip restored the full schema, and the production server booted healthy against that locally migrated DB (`/api/health` ok, 13 ms). Still **not executed**: signing in as each of the five roles, a signed-in browser institution-generation run, and the backup/restore drill against live Neon data — these need your Neon Auth credentials / a controlled environment and remain pre-production requirements recorded in csps.md §18a.
+Local, uncommitted changes now map workbook branch codes to existing department IDs, resolve update-plan section references, collapse duplicate imported sections and rewrite their references, and deduplicate allotments/fixed-session slots before saving. TypeScript and whitespace checks passed for these edits. A clean cloud import/save and a second idempotent import have **not** yet been confirmed. Do not mark this flow as complete until those checks succeed.
+
+The latest workbook validation showed zero row errors and warnings. This verifies workbook contents only; it does not verify workspace persistence or timetable generation.
+
+### Verification recorded in this session
+
+- `npx tsc --noEmit`: passed after the latest local import fixes and toast update.
+- `git diff --check`: passed.
+- Demo generator/parser check: workbook regenerated and parsed with the expected sheets and row counts.
+- Workbook validation: zero errors and warnings, but no end-to-end database import/save confirmation.
+- Toast detector: no findings. Desktop and mobile app-shell captures were taken; a toast-specific interaction capture was not available.
+- The broader test-suite, full lint, production build, and local database-drill results earlier in this document are historical project records. They were not rerun during this import-debugging session.
+
+### Immediate follow-up
+
+1. Retry the current workbook import with the local section-lookup and deduplication fixes.
+2. Confirm persistence succeeds and counts remain stable after a second identical import.
+3. Confirm allotment, fixed-session, and elective references resolve to persisted sections.
+4. Confirm generation completes and saves a timetable for every imported department; report individual department failures clearly.
+5. Update this section only after those end-to-end checks pass.
+
+### Project records
+
+- Constraint specification: `csps.md`
+- Phase documentation: `PHASES_COMPLETE_DOCUMENTATION.md`
+- Demo workbook: `public/templates/orqestra-allotment-demo.xlsx`
+- Demo workbook generator: `scripts/generate-allotment-demo.mjs`
+- Workspace API: `src/app/api/workspace/route.ts`
+- Workbook import pipeline: `src/application/workbook/`
+- Generation service and worker: `src/application/generation-service.ts`, `src/workers/scheduler.worker.ts`
 
 ---
-*Document generated as part of Orqestra project maintenance and comprehensive phase documentation effort. Former `PHASE_5_IMPLEMENTATION.md` has been merged into this file.*
+*Updated 17 December 2026. Historical implementation and verification notes are retained above; the current status section identifies what has and has not been verified in the latest workspace.*
