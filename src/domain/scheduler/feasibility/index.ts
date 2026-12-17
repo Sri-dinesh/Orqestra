@@ -3,6 +3,7 @@ import type {
   Department,
   Faculty,
   GenerationDiagnostic,
+  ElectiveGroup,
   Room,
   Section,
   Subject,
@@ -22,6 +23,8 @@ export interface FeasibilityInput {
   breaks?: Break[];
   /** Physical rooms and laboratories for capacity & concurrency preflight. */
   rooms?: Room[];
+  /** Elective baskets reserve their selected positions on every working day. */
+  electiveGroups?: ElectiveGroup[];
   /** Phase 3: rank-band load limits per faculty rank. */
   rankBands?: import('../../models').RankBand[];
   /** Phase 3: first teaching slot per day (grid coordinate, accounting for break columns). */
@@ -311,8 +314,13 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
 
   const sectionReports: SectionCapacityReport[] = [];
   for (const section of activeSections) {
-    const { requiredPeriods, labSessions, labSessionsByDuration, missingSubjects } =
+    const { requiredPeriods: requiredCorePeriods, labSessions, labSessionsByDuration, missingSubjects } =
       computeSectionRequirement(section, subjects);
+    const electivePeriods = (input.electiveGroups ?? []).reduce((total, group) => {
+      if (!group.sectionsEligible?.includes(section.id)) return total;
+      return total + (group.slotPositions?.length ?? 0) * department.workingDays.length;
+    }, 0);
+    const requiredPeriods = requiredCorePeriods + electivePeriods;
     const labDurations = Object.keys(labSessionsByDuration).map(Number).sort((a, b) => a - b);
     const labCapacityByDuration: Record<number, number> = {};
     for (const duration of labDurations.length > 0 ? labDurations : [2]) {
@@ -389,8 +397,12 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
 
   const facultyReports: FacultyWorkloadReport[] = [];
   for (const f of faculty) {
-          if (!f.active) continue;
-    const required = computeFacultyWorkload(f, activeSections, subjects);
+    if (!f.active) continue;
+    const electiveRequired = (input.electiveGroups ?? []).reduce((total, group) => {
+      const optionCount = group.options.filter((option) => option.facultyId === f.id).length;
+      return total + optionCount * (group.slotPositions?.length ?? 0) * department.workingDays.length;
+    }, 0);
+    const required = computeFacultyWorkload(f, activeSections, subjects) + electiveRequired;
     const weeklyCap = f.maxPeriodsPerWeek ?? weeklyCapacity;
 
     // Phase 3: compute safe periods per day after first-period ban
@@ -430,7 +442,9 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
     };
     facultyReports.push(report);
 
-    if (required === 0) {
+    const servesAsAdvisor = advisorFacultyIdSet(activeSections).has(f.id);
+    const isInstitutionLeader = f.isHod || f.isPrincipal;
+    if (required === 0 && !servesAsAdvisor && !isInstitutionLeader) {
       diagnostics.push({
         code: 'FACULTY_UNASSIGNED',
         message: `Faculty "${f.name}" is not eligible for any subject and will receive no teaching sessions.`,

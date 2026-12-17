@@ -42,6 +42,7 @@ export class GenerationService {
       faculty: input.faculty,
       breaks: input.breaks ?? input.config.breaks,
       rooms: input.config.rooms,
+      electiveGroups: input.config.electiveGroups,
       rankBands: input.config.rankBands,
       firstTeachingSlotByDay: layout.firstTeachingSlotByDay,
       gridSlotsPerDay: layout.gridSlotsPerDay,
@@ -109,6 +110,7 @@ export class GenerationService {
     faculty: Faculty[];
     breaks?: Break[];
     rooms?: import('@/domain/models').Room[];
+    electiveGroups?: import('@/domain/models').ElectiveGroup[];
   }) {
     return analyzeFeasibility(input);
   }

@@ -161,12 +161,12 @@ export function GeneratePage() {
   const departmentRooms = department ? rooms.filter((r) => !r.departmentId || r.departmentId === department.id) : [];
 
   const totalSessions = sections.reduce(
-    (acc, s) =>
-                        acc +
-                  s.subjectRequirements.reduce((a, r) => {
+    (acc, s) => acc + s.subjectRequirements.reduce((a, r) => {
                     const sub = subjects.find((x) => x.id === r.subjectId);
                     return a + (sub ? r.sessionsPerWeek * sub.durationPeriods : 0);
-                  }, 0),
+                  }, 0) + state.electiveGroups
+      .filter((group) => group.departmentId === departmentId && group.sectionsEligible?.includes(s.id))
+      .reduce((sum, group) => sum + (group.slotPositions?.length ?? 0) * (department?.workingDays.length ?? 0), 0),
     0,
   );
   const totalLabBlocks = subjects.filter((s) => s.type === 'LAB' && s.active).length;
@@ -179,6 +179,7 @@ export function GeneratePage() {
         faculty,
         breaks,
         rooms: departmentRooms,
+        electiveGroups: state.electiveGroups.filter((group) => group.departmentId === departmentId),
       })
     : {
         verdict: 'IMPOSSIBLE_OR_INVALID',
@@ -206,6 +207,7 @@ export function GeneratePage() {
           faculty: state.faculty.filter((f) => f.departmentId === dept.id),
           breaks: getDepartmentBreaks(state.breaks, dept.id),
           rooms: state.rooms.filter((r) => !r.departmentId || r.departmentId === dept.id),
+          electiveGroups: state.electiveGroups.filter((group) => group.departmentId === dept.id),
         }).verdict;
         if (verdict === 'READY') feasible++;
       } catch {

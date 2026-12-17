@@ -3,6 +3,11 @@ import { Upload, Download, FileSpreadsheet, AlertCircle, CheckCircle2, X, Loader
 import * as XLSX from 'xlsx';
 import { useWorkspaceStore } from '@/state/stores/workspace-store';
 import { flushPersistence } from '@/hooks/usePersistence';
+import { GenerationService } from '@/application/generation-service';
+import { buildConfigurationSnapshot } from '@/domain/configuration/normalize';
+import { DEFAULT_GENERATION_SETTINGS, DEFAULT_HARD_CONSTRAINTS, DEFAULT_SOFT_WEIGHTS } from '@/domain/policies';
+import { getDepartmentBreaks } from '@/domain/scheduler/grid-layout';
+import type { TimetableConfiguration } from '@/domain/models';
 import {
   parseAllotmentWorkbookFromBytes,
   validateParsedWorkbook,
@@ -42,7 +47,7 @@ function downloadTemplate(): void {
 export const AllotmentImportModal: React.FC<AllotmentImportModalProps> = ({ isOpen, onClose }) => {
   const state = useWorkspaceStore.getState();
 
-  const [phase, setPhase] = useState<'download' | 'upload' | 'review' | 'committing' | 'done'>('download');
+  const [phase, setPhase] = useState<'download' | 'upload' | 'review' | 'committing' | 'generating' | 'done'>('download');
   const [fileName, setFileName] = useState('');
   const [parsed, setParsed] = useState<ParsedWorkbook | null>(null);
   const [report, setReport] = useState<ImportReport | null>(null);
@@ -53,6 +58,7 @@ export const AllotmentImportModal: React.FC<AllotmentImportModalProps> = ({ isOp
   const [message, setMessage] = useState('');
   const [messageKind, setMessageKind] = useState<'error' | 'info' | 'success'>('info');
   const [expandedSheet, setExpandedSheet] = useState<string | null>(null);
+  const [generationSummary, setGenerationSummary] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const show = (msg: string, kind: 'error' | 'info' | 'success' = 'info') => {
@@ -71,6 +77,7 @@ export const AllotmentImportModal: React.FC<AllotmentImportModalProps> = ({ isOp
     setErrorDownloadBytes(null);
     setMessage('');
     setExpandedSheet(null);
+    setGenerationSummary('');
     onClose();
   };
 
@@ -312,9 +319,63 @@ export const AllotmentImportModal: React.FC<AllotmentImportModalProps> = ({ isOp
     try {
       const result = applyImportPlan(plan);
       setApplyResult(result);
-      await flushPersistence();
+      const persistence = await flushPersistence();
+      if (!persistence.ok) throw new Error(persistence.error || 'Imported workspace could not be saved.');
+
+      const imported = useWorkspaceStore.getState();
+      const departments = imported.departments.filter((dept) =>
+        imported.sections.some((section) => section.departmentId === dept.id && section.active),
+      );
+      setPhase('generating');
+      let generated = 0;
+      const failures: string[] = [];
+      const service = new GenerationService();
+      for (const dept of departments) {
+        setGenerationSummary(`Generating ${dept.code} (${generated + failures.length + 1} of ${departments.length})…`);
+        const sections = imported.sections.filter((section) => section.departmentId === dept.id && section.active);
+        const subjects = imported.subjects.filter((subject) => subject.departmentId === dept.id);
+        const faculty = imported.faculty.filter((member) => member.departmentId === dept.id);
+        const rooms = imported.rooms.filter((room) => !room.departmentId || room.departmentId === dept.id);
+        const breaks = getDepartmentBreaks(imported.breaks, dept.id);
+        const overrides = imported.generationSettingsOverrides[dept.id] ?? {};
+        const config: TimetableConfiguration = {
+          workingDays: dept.workingDays,
+          periodsPerDay: dept.periodsPerDay,
+          periodDefinitions: Array.from({ length: dept.periodsPerDay }, (_, i) => ({ index: i, label: `Period ${i + 1}` })),
+          sections, subjects, faculty, rooms, breaks,
+          teachingAllotments: imported.teachingAllotments.filter((allotment) => sections.some((section) => section.id === allotment.sectionId)),
+          fixedSessions: imported.fixedSessions.filter((session) => sections.some((section) => section.id === session.sectionId)),
+          electiveGroups: imported.electiveGroups.filter((group) => group.departmentId === dept.id),
+          hardConstraints: DEFAULT_HARD_CONSTRAINTS,
+          softWeights: DEFAULT_SOFT_WEIGHTS,
+          generationSettings: {
+            ...DEFAULT_GENERATION_SETTINGS,
+            ...overrides,
+            seed: null,
+            maxSearchDurationMs: overrides.maxSearchDurationMs ?? DEFAULT_GENERATION_SETTINGS.maxSearchDurationMs,
+            maxExploredNodes: overrides.maxExploredNodes ?? DEFAULT_GENERATION_SETTINGS.maxExploredNodes,
+          },
+        };
+        try {
+          const outcome = await service.generate({ department: dept, sections, subjects, faculty, breaks, config, seed: null });
+          if (outcome.status !== 'COMPLETED' || !outcome.timetable) {
+            failures.push(`${dept.code}: ${outcome.diagnostics?.[0]?.message ?? outcome.status}`);
+            continue;
+          }
+          imported.upsertTimetable({
+            ...outcome.timetable,
+            name: `Timetable — ${dept.code}`,
+            configurationSnapshot: buildConfigurationSnapshot(config),
+          });
+          generated++;
+        } catch (error) {
+          failures.push(`${dept.code}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      const saveResult = generated > 0 ? await flushPersistence() : { ok: true as const };
+      setGenerationSummary(`Generated ${generated} of ${departments.length} department timetables${failures.length ? `. Needs attention: ${failures.join('; ')}` : ''}${!saveResult.ok ? `. Database save failed: ${saveResult.error}` : ''}`);
       setPhase('done');
-      show(`Import committed: ${result.departmentsCreated + result.departmentsUpdated} department(s), ${result.sectionsCreated + result.sectionsUpdated} section(s), ${result.subjectsCreated + result.subjectsUpdated} subject(s), ${result.facultyCreated + result.facultyUpdated} faculty, ${result.roomsCreated + result.roomsUpdated} room(s), ${result.breaksCreated + result.breaksUpdated} break(s), ${result.allotmentsCreated + result.allotmentsUpdated} allotment(s), ${result.fixedSessionsCreated + result.fixedSessionsUpdated} CDC(s), ${result.electiveGroupsCreated + result.electiveGroupsUpdated} elective group(s), ${result.electiveOptionsCreated + result.electiveOptionsUpdated} elective option(s). ${result.timetablesStaled.length > 0 ? `${result.timetablesStaled.length} timetable(s) marked stale.` : ''}`, 'success');
+      show(`Workbook imported. ${generated} timetable(s) generated${failures.length ? `; ${failures.length} department(s) need attention` : ''}${!saveResult.ok ? '; database save failed' : ''}.`, failures.length || !saveResult.ok ? 'info' : 'success');
     } catch (err) {
       show(`Import failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
       setPhase('review');
@@ -596,6 +657,14 @@ export const AllotmentImportModal: React.FC<AllotmentImportModalProps> = ({ isOp
             </div>
           )}
 
+          {phase === 'generating' && (
+            <div className="p-8 text-center">
+              <Loader2 className="w-8 h-8 mx-auto mb-3 animate-spin text-[#3b6fe0]" />
+              <p className="text-sm font-semibold text-[#121417]">Generating imported timetables…</p>
+              <p className="text-xs text-[#5b616b] mt-1">{generationSummary || 'The scheduler is working in the background. You can keep this window open.'}</p>
+            </div>
+          )}
+
           {/* Step 5: Done */}
           {phase === 'done' && applyResult && (
             <div className="space-y-4">
@@ -615,6 +684,7 @@ export const AllotmentImportModal: React.FC<AllotmentImportModalProps> = ({ isOp
                   {applyResult.timetablesStaled.length > 0 && (
                     <div className="mt-1 pt-1 border-t border-emerald-200">Timetables marked stale: {applyResult.timetablesStaled.length}</div>
                   )}
+                  {generationSummary && <div className="mt-1 pt-1 border-t border-emerald-200">{generationSummary}</div>}
                 </div>
               </div>
               <div className="flex justify-end gap-3">
