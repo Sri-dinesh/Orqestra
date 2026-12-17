@@ -669,22 +669,39 @@ export function solveSchedule(
       (e) => e.sectionId === session.sectionId && e.subjectId === session.subjectId && e.dayIndex === c.dayIndex,
     ).length;
     score -= sameDayCount * 0.8;
-    // Balance the section's daily load: strongly prefer the emptiest days.
-    // For fully-packed timetables this is the dominant heuristic — placing a
-    // lab on an already-heavy day starves the remaining sessions and causes
-    // deep dead ends discovered only much later.
-    let sectionDayLoad = 0;
+    // Pack each section's classes into compact day blocks. The old load
+    // penalty favored the emptiest day, opening new days even when a class
+    // could extend an existing run. That spread sessions thinly and created
+    // avoidable holes in otherwise schedulable timetables.
+    const sectionDayPeriods = new Set<number>();
+    let sectionUsesAnotherDay = false;
     for (const e of placed) {
-      if (e.sectionId === session.sectionId && e.dayIndex === c.dayIndex) {
-        sectionDayLoad += e.durationPeriods;
+      if (e.sectionId !== session.sectionId) continue;
+      if (e.dayIndex !== c.dayIndex) {
+        sectionUsesAnotherDay = true;
+        continue;
+      }
+      for (let p = e.startPeriod; p < e.startPeriod + e.durationPeriods; p++) {
+        if (!input.breakColumns.has(p)) sectionDayPeriods.add(p);
       }
     }
-    score -= sectionDayLoad * 2;
-    // Day-completion bonus: prefer extending a day that is already partially
-    // filled rather than opening a new sparse day. Without this, leftover
-    // slack forms one identical hole at the same period on EVERY day; with
-    // it, free periods consolidate onto fewer days.
-    if (sectionDayLoad > 0) score += 1.5;
+    if (sectionDayPeriods.size === 0) {
+      if (sectionUsesAnotherDay) score -= 2;
+    } else {
+      const before = sectionDayPeriods.size;
+      for (let p = c.startPeriod; p < c.startPeriod + session.durationPeriods; p++) {
+        if (!input.breakColumns.has(p)) sectionDayPeriods.add(p);
+      }
+      const first = Math.min(...sectionDayPeriods);
+      const last = Math.max(...sectionDayPeriods);
+      let internalHoles = 0;
+      for (let p = first; p <= last; p++) {
+        if (!input.breakColumns.has(p) && !sectionDayPeriods.has(p)) internalHoles++;
+      }
+      score += (sectionDayPeriods.size - before) * 0.2;
+      score -= internalHoles * 5;
+      score += 1.5;
+    }
     // Lab time-slot variety: penalize lab start-periods that are already
     // commonly used by other sections, so labs don't all sit at the same time.
     if (session.durationPeriods >= 2) {
