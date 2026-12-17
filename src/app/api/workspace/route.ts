@@ -1469,7 +1469,7 @@ export async function PUT(request: Request): Promise<Response> {
             .values(sectionLinks)
             .onConflictDoNothing();
         }
-        const optionRows = groups.flatMap((g) =>
+        const rawOptionRows = groups.flatMap((g) =>
           g.options.map((o) => ({
             id: o.id,
             groupId: g.id,
@@ -1479,6 +1479,26 @@ export async function PUT(request: Request): Promise<Response> {
             capacity: o.capacity,
           })),
         );
+        // Deduplicate by id, (groupId, subjectId), and (groupId, roomId) so
+        // repeated imports or stale store entries cannot violate unique indexes.
+        const seenOptionIds = new Set<string>();
+        const seenGroupSubjects = new Set<string>();
+        const seenGroupRooms = new Set<string>();
+        const optionRows = rawOptionRows.filter((row) => {
+          const gsKey = `${row.groupId}::${row.subjectId}`;
+          const grKey = `${row.groupId}::${row.roomId}`;
+          if (
+            seenOptionIds.has(row.id) ||
+            seenGroupSubjects.has(gsKey) ||
+            seenGroupRooms.has(grKey)
+          ) {
+            return false;
+          }
+          seenOptionIds.add(row.id);
+          seenGroupSubjects.add(gsKey);
+          seenGroupRooms.add(grKey);
+          return true;
+        });
         if (optionRows.length > 0) {
           // Rows were deleted by group above, but a plain insert still fails
           // when the same option ids already exist under a different group

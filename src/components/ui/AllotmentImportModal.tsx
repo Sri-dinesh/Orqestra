@@ -319,7 +319,12 @@ export const AllotmentImportModal: React.FC<AllotmentImportModalProps> = ({ isOp
     try {
       const result = applyImportPlan(plan);
       setApplyResult(result);
-      const persistence = await flushPersistence();
+      let persistence = await flushPersistence();
+      if (!persistence.ok) {
+        // Retry once in case of a transient Neon/Postgres connection drop.
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        persistence = await flushPersistence();
+      }
       if (!persistence.ok) throw new Error(persistence.error || 'Imported workspace could not be saved.');
 
       const imported = useWorkspaceStore.getState();
