@@ -12,41 +12,29 @@
  *              CSE-9 sections are named CSE-A1..CSE-I4 (year suffix keeps
  *              names unique within the department - feasibility requires it).
  *   Years    : 1, 2, 3, 4 (semester = 2*year - 1, ODD term 2026-27)
- *   Subjects : 9 per branch-semester = 5 theory (incl. CDC, one fixed hour)
- *              + 3 labs + elective basket options. Theory hours 3h each.
-  * Faculty  : ~200 (branch teaching pools + 3 elective-only/branch
+ *   Subjects : 12 per branch-semester = 6 theory + 3 labs + 3 elective options.
+ *   Faculty  : ~300 (branch teaching pools + 3 elective-only/year
  *              + 1 advisor spare/branch + 2 institution leaders).
  *              All pool faculty are ASSISTANT_PROFESSOR (see addFaculty:
  *              PROFESSOR/HOD/PRINCIPAL roles derive blockFirstPeriod at
  *              import, which makes any P1 session - including CDC - a
  *              FIRST_PERIOD_BAN_VIOLATION).
- *   Rooms    : 1 homeroom/section (84) + labs sized to lab-session demand
- *              + 3 elective halls/branch (21) = 113 rooms.
+ *   Rooms    : 84 homerooms + 28 labs + 84 elective halls = 196 rooms.
  *
  * Week budget (6 days x 7 periods = 42): elective basket blocks the last
- * 3 slots daily (18 slots). Core = theory 5x2=10 sessions (incl. 1 fixed
- * CDC hour at P1) + labs 3 x 2 periods = 6 -> 16 core + 18 basket = 34/42,
- * leaving 8 slack periods/section/week. (Theory was 3h/subject in an
- * earlier draft; the 36-section CSE branch then timed out - 75% slot
- * occupancy with a hard CDC preload is too tight for the backtracker.
- * 2h/subject gives the search room while keeping every section at
- * 9 subjects/semester.)
+ * 3 slots daily (18 slots). Six theory subjects x 3 sessions = 18 periods
+ * and three 2-period labs = 6 core periods. Together with the 18 basket
+ * periods, each section has 42 periods of scheduled demand.
  *
  * Faculty allotment: a branch pool rotates over ALL core subjects, but
- * assignment is GREEDY least-loaded (ties rotate) rather than pure
- * slot rotation, so per-faculty weekly loads stay inside [8..24] when
- * the branch total allows it. Branch totals: CSE 36 sections x 21 =
- * 756 periods / 36 faculty ≈ 21 (at the cap - tight); CSD 252/24 ≈ 10.5;
- * CSM/MEC/CIVIL/EEE/ECE ≈ 10-11. Small branches (1 section/year) cannot
- * reach 8 for every member with 28-person pools; greedy balancing keeps
- * everyone as even as possible (min ~6 for 1-section branches). Rank
- * bands are not configured in the default generation config, so an
- * underload is not a generation ERROR; the 24 cap IS enforced (solver
- * policy + FacultyLimits), so greedy balancing matters most there.
+ * assignment is GREEDY least-loaded (ties rotate). Every branch has ten
+ * core faculty per section/year, keeping assigned loads within cadence
+ * capacity. Weekly faculty limits are 4..24; rank bands remain optional.
  *
  * Labs are PARALLEL (2 batches, one 2-period block counted once for load)
  * and need a lab room per session: lab sessions/week per branch =
- * sections x 3. Rooms are sized so sessions fit 6 days x 4 slots x rooms.
+ * sections x 3. Lab rooms account for two non-overlapping 2-period blocks
+ * per day in the four core periods.
  *
  * Elective basket: FOUR groups per branch, one PER YEAR (BASKET-<BR>-
  * Y1..Y4), each with 3 options, 3 distinct halls + 3 distinct elective-only
@@ -81,15 +69,17 @@ const PERIODS_PER_DAY = 7;
 const STRENGTH = 60;
 const AFFIX = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
 
-// Teaching pool sizes chosen so mean load ≈ total/pool is in [10..21].
+// Cadence plus the elective basket limits core faculty to two periods/day
+// in the first four slots. Ten faculty per section/year keeps each teacher
+// within cadence capacity while leaving realistic workload headroom.
 const BRANCHES = [
-  { code: 'CSE', name: 'Computer Science and Engineering', sectionsPerYear: 9, pool: 36, roomBlock: 101 },
-  { code: 'CSD', name: 'Computer Science and Design', sectionsPerYear: 3, pool: 18, roomBlock: 201 },
-  { code: 'CSM', name: 'Computer Science and Engineering (AI & ML)', sectionsPerYear: 1, pool: 16, roomBlock: 301 },
+  { code: 'CSE', name: 'Computer Science and Engineering', sectionsPerYear: 9, pool: 90, roomBlock: 101 },
+  { code: 'CSD', name: 'Computer Science and Design', sectionsPerYear: 3, pool: 30, roomBlock: 201 },
+  { code: 'CSM', name: 'Computer Science and Engineering (AI & ML)', sectionsPerYear: 1, pool: 10, roomBlock: 301 },
   { code: 'MEC', name: 'Mechanical Engineering', sectionsPerYear: 2, pool: 20, roomBlock: 401 },
-  { code: 'CIVIL', name: 'Civil Engineering', sectionsPerYear: 1, pool: 16, roomBlock: 501 },
+  { code: 'CIVIL', name: 'Civil Engineering', sectionsPerYear: 1, pool: 10, roomBlock: 501 },
   { code: 'EEE', name: 'Electrical and Electronics Engineering', sectionsPerYear: 2, pool: 20, roomBlock: 601 },
-  { code: 'ECE', name: 'Electronics and Communication Engineering', sectionsPerYear: 3, pool: 18, roomBlock: 701 },
+  { code: 'ECE', name: 'Electronics and Communication Engineering', sectionsPerYear: 3, pool: 30, roomBlock: 701 },
 ];
 // Per branch per year: 3 elective-only faculty (one per option). 12/branch
 // total - distinct across years so parallel baskets never collide on the
@@ -101,11 +91,12 @@ const ELECTIVE_FACULTY_PER_BRANCH = 3;
 function branchSubjects(branch, year) {
   const sem = 2 * year - 1;
   const theory = [
-    [`${branch}-T1-Y${year}`, 'Engineering Mathematics', 2],
-    [`${branch}-T2-Y${year}`, `${branch} Core Subject I`, 2],
-    [`${branch}-T3-Y${year}`, `${branch} Core Subject II`, 2],
-    [`${branch}-T4-Y${year}`, `${branch} Core Subject III`, 2],
-    [`${branch}-CDC-Y${year}`, 'Competitive Programming & Aptitude (CDC)', 2],
+    [`${branch}-T1-Y${year}`, 'Engineering Mathematics', 3],
+    [`${branch}-T2-Y${year}`, `${branch} Core Subject I`, 3],
+    [`${branch}-T3-Y${year}`, `${branch} Core Subject II`, 3],
+    [`${branch}-T4-Y${year}`, `${branch} Core Subject III`, 3],
+    [`${branch}-T5-Y${year}`, 'Professional Communication', 3],
+    [`${branch}-CDC-Y${year}`, 'Competitive Programming & Aptitude (CDC)', 3],
   ];
   const labs = [
     [`${branch}-L1-Y${year}`, `${branch} Laboratory I`],
@@ -142,7 +133,7 @@ const branchPool = new Map(); // branch -> teaching codes[]
 const branchElective = new Map(); // "BRANCH|year" -> elective-only codes[3]
 
 function addFaculty(code, name, role, branches, years, staffKind) {
-  facultyRows.push([code, name, role, branches, years.join(';'), staffKind, 16, 24, '', '']);
+  facultyRows.push([code, name, role, branches, years.join(';'), staffKind, 4, 24, '', '']);
 }
 
 for (const b of BRANCHES) {
@@ -187,10 +178,10 @@ const sectionsByBranchYear = new Map();
 const homeroomOf = new Map();
 
 const labRoomsFor = (sectionsPerYear) => {
-  // Sessions/week = sections x 3; slots/week = 6 days x 4 (basket blocks
-  // last 3 teaching slots); rooms = ceil(sessions / slots) + 1 headroom.
+  // Sessions/week = sections x 3. A two-period lab fits twice daily in
+  // the four core periods, split by the break after period 2.
   const sessions = sectionsPerYear * 4 * 3;
-  return Math.ceil(sessions / (6 * 4)) + 1;
+  return Math.ceil(sessions / (6 * 2)) + 1;
 };
 
 for (const b of BRANCHES) {
@@ -286,7 +277,7 @@ for (const b of BRANCHES) {
   for (const [c, l] of load) facultyLoad.set(c, l);
   // Elective-only faculty: 18 basket periods/week each (1 option x 3 slots x 6 days).
   for (let year = 1; year <= 4; year++) {
-    for (const c of branchElective.get(`${b.code}|${year}`)) facultyLoad.set(c, 18);
+    for (const c of branchElective.get(`${b.code}|${year}`)) facultyLoad.set(c, DAYS.length);
   }
 }
 
@@ -348,6 +339,10 @@ for (const b of BRANCHES) {
 // --------------------------------------------------------------------- sheets
 
 const sheets = [];
+const periodsDemandedPerSection = 6 * 3 + 3 * 2 + DAYS.length * 3;
+if (periodsDemandedPerSection !== DAYS.length * PERIODS_PER_DAY) {
+  throw new Error(`Demo workload uses ${periodsDemandedPerSection} of ${DAYS.length * PERIODS_PER_DAY} weekly periods per section.`);
+}
 sheets.push({ name: 'Config', rows: [
   ['Key', 'Value'],
   ['TEMPLATE_VERSION', TEMPLATE_VERSION],
@@ -416,7 +411,7 @@ const bytes = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
 writeFileSync(OUTPUT, bytes);
 
 const loads = [...facultyLoad.entries()];
-const under = loads.filter(([, l]) => l < 8).map(([c, l]) => `${c}:${l}`);
+const under = loads.filter(([, l]) => l < 4).map(([c, l]) => `${c}:${l}`);
 const over = loads.filter(([, l]) => l > 24).map(([c, l]) => `${c}:${l}`);
 const groups = new Set(electiveRows.slice(1).map((r) => r[0])).size;
 console.log(`Wrote ${OUTPUT} — ${INSTITUTION}, template v${TEMPLATE_VERSION}`);
