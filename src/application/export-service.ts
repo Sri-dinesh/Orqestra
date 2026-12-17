@@ -3,7 +3,8 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { ExportError } from '@/domain/errors';
 import { buildGridLayout, getDepartmentBreaks, gridColumnLabel } from '@/domain/scheduler/grid-layout';
-import type { Break, CollegeDetails, Department, Faculty, RankBand, Subject, Timetable } from '@/domain/models';
+import { resolveSectionEntries } from '@/domain/scheduler/section-entries';
+import type { Break, CollegeDetails, Department, ElectiveGroup, Faculty, RankBand, Subject, Timetable } from '@/domain/models';
 
 export type ExportFormat = 'PDF' | 'XLSX' | 'WORD';
 
@@ -14,6 +15,7 @@ export interface ExportInput {
   subjects: Subject[];
   faculty: Faculty[];
   breaks?: Break[];
+  electiveGroups?: ElectiveGroup[];
   /** Rank-band load limits for the workload report (H19–H20); omit for load-only Status. */
   rankBands?: RankBand[];
   collegeDetails?: CollegeDetails;
@@ -40,10 +42,10 @@ export function buildTimetableGrid(input: ExportInput): {
   periodLabels: string[];
   grid: GridCellVm[][];
 } {
-  const { timetable, department, sectionId, subjects, faculty, breaks = [] } = input;
+  const { timetable, department, sectionId, subjects, faculty, breaks = [], electiveGroups = [] } = input;
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const facultyById = new Map(faculty.map((f) => [f.id, f]));
-  const entries = timetable.entries.filter((e) => e.sectionId === sectionId);
+  const entries = resolveSectionEntries(timetable.entries, sectionId, electiveGroups);
 
   const layout = buildGridLayout(department.periodsPerDay, getDepartmentBreaks(breaks, department.id));
   const dayLabels = department.workingDays;
@@ -133,7 +135,7 @@ export function renderOfficialSectionTimetablePage(doc: jsPDF, input: ExportInpu
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const facultyById = new Map(faculty.map((f) => [f.id, f]));
   const layout = buildGridLayout(department.periodsPerDay, getDepartmentBreaks(breaks, department.id));
-  const entries = timetable.entries.filter((e) => e.sectionId === input.sectionId);
+  const entries = resolveSectionEntries(timetable.entries, input.sectionId, input.electiveGroups ?? []);
   const entryAt = (day: number, slot: number) =>
     entries.find((e) => e.dayIndex === day && slot >= e.startPeriod && slot < e.startPeriod + e.durationPeriods);
 
@@ -916,7 +918,7 @@ export function buildTimetableWorkbook(input: ExportInput): XLSX.WorkBook {
     ];
     const subjectById = new Map(subjects.map((s) => [s.id, s]));
     const facultyById = new Map(faculty.map((f) => [f.id, f]));
-    for (const e of timetable.entries.filter((x) => x.sectionId === input.sectionId)) {
+    for (const e of resolveSectionEntries(timetable.entries, input.sectionId, input.electiveGroups ?? [])) {
       listAoA.push([
         sectionName,
         subjectById.get(e.subjectId)?.code ?? e.subjectId,

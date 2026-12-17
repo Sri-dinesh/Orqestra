@@ -62,6 +62,10 @@ export function MasterTimetablePage() {
     () => state.sections.filter((s) => s.departmentId === departmentId),
     [state.sections, departmentId],
   );
+  const deptElectiveGroups = useMemo(
+    () => state.electiveGroups.filter((g) => g.departmentId === departmentId),
+    [state.electiveGroups, departmentId],
+  );
   const subjects = useMemo(
     () => state.subjects.filter((s) => s.departmentId === departmentId),
     [state.subjects, departmentId],
@@ -109,28 +113,43 @@ export function MasterTimetablePage() {
     if (!timetable) return map;
     const subjectById = new Map(subjects.map((s) => [s.id, s]));
     const facultyById = new Map(faculty.map((f) => [f.id, f]));
+    const groupById = new Map(deptElectiveGroups.map((g) => [g.id, g]));
     // Render order follows the section list, so chips stack consistently.
     const sectionOrder = new Map(sections.map((s, i) => [s.id, i]));
     const chips: Array<{ slot: string; cell: MasterCell }> = [];
+    const seenElectiveSectionSlot = new Set<string>();
     for (const e of timetable.entries) {
       const subject = subjectById.get(e.subjectId);
       const member = facultyById.get(e.facultyId);
-      for (let p = e.startPeriod; p < e.startPeriod + e.durationPeriods; p++) {
-        chips.push({
-          slot: `${e.dayIndex}:${p}`,
-          cell: {
-            entryId: e.id,
-            sectionId: e.sectionId,
-            subjectId: e.subjectId,
-            facultyId: e.facultyId,
-            subjectCode: subject?.code ?? '?',
-            subjectName: subject?.name ?? 'Unknown subject',
-            facultyName: member?.name ?? 'Unknown faculty',
-            durationPeriods: e.durationPeriods,
-            isStart: p === e.startPeriod,
-            type: subject?.type ?? 'THEORY',
-          },
-        });
+      const targetSections =
+        e.kind === 'ELECTIVE' && e.electiveGroupId
+          ? (groupById.get(e.electiveGroupId)?.sectionsEligible ?? [e.sectionId])
+          : [e.sectionId];
+      for (const sid of targetSections) {
+        for (let p = e.startPeriod; p < e.startPeriod + e.durationPeriods; p++) {
+          const slot = `${e.dayIndex}:${p}`;
+          if (e.kind === 'ELECTIVE') {
+            const key = `${sid}:${slot}`;
+            if (seenElectiveSectionSlot.has(key)) continue;
+            seenElectiveSectionSlot.add(key);
+          }
+          const group = e.electiveGroupId ? groupById.get(e.electiveGroupId) : undefined;
+          chips.push({
+            slot,
+            cell: {
+              entryId: e.id,
+              sectionId: sid,
+              subjectId: e.subjectId,
+              facultyId: e.facultyId,
+              subjectCode: e.kind === 'ELECTIVE' && group ? group.name : (subject?.code ?? '?'),
+              subjectName: e.kind === 'ELECTIVE' && group ? `${group.name} (Elective)` : (subject?.name ?? 'Unknown subject'),
+              facultyName: member?.name ?? 'Unknown faculty',
+              durationPeriods: e.durationPeriods,
+              isStart: p === e.startPeriod,
+              type: e.kind === 'ELECTIVE' ? 'ELECTIVE' : (subject?.type ?? 'THEORY'),
+            },
+          });
+        }
       }
     }
     chips.sort(
@@ -143,7 +162,7 @@ export function MasterTimetablePage() {
       map.set(slot, list);
     }
     return map;
-  }, [timetable, sections, subjects, faculty]);
+  }, [timetable, sections, subjects, faculty, deptElectiveGroups]);
 
   const isChipMatching = (chip: MasterCell) => {
     if (!isFilterActive) return true;

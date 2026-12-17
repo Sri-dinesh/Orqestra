@@ -37,6 +37,7 @@ import type { EditCommand } from '@/application/timetable-edit-commands';
 import { buildConfigurationSnapshot } from '@/domain/configuration/normalize';
 import { DEFAULT_GENERATION_SETTINGS, DEFAULT_HARD_CONSTRAINTS, DEFAULT_SOFT_WEIGHTS } from '@/domain/policies';
 import { buildGridLayout, getDepartmentBreaks, gridColumnLabel } from '@/domain/scheduler/grid-layout';
+import { resolveSectionEntries } from '@/domain/scheduler/section-entries';
 import type { TimetableConfiguration } from '@/domain/models';
 import { DepartmentNav } from '@/components/ui/DepartmentNav';
 import { publishTimetableToCloud } from '@/storage/cloud-sync';
@@ -115,6 +116,7 @@ export function TimetablePage() {
   const [blockedConflicts, setBlockedConflicts] = useState<Conflict[] | null>(null);
   const [addSlot, setAddSlot] = useState<{ dayIndex: number; periodIndex: number; preferredSubjectId?: string } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [swapMode, setSwapMode] = useState(false);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [timingsModalOpen, setTimingsModalOpen] = useState(false);
   const [substituteModalOpen, setSubstituteModalOpen] = useState(false);
@@ -287,7 +289,18 @@ export function TimetablePage() {
 
   const activeSection = sections.find((s) => s.id === activeSectionId);
 
-  const entries = timetable ? timetable.entries.filter((e) => e.sectionId === activeSectionId) : [];
+  const deptElectiveGroups = useMemo(
+    () => state.electiveGroups.filter((g) => g.departmentId === departmentId),
+    [state.electiveGroups, departmentId],
+  );
+
+  const entries = useMemo(
+    () =>
+      timetable && activeSectionId
+        ? resolveSectionEntries(timetable.entries, activeSectionId, deptElectiveGroups)
+        : [],
+    [timetable, activeSectionId, deptElectiveGroups],
+  );
   const entryById = new Map((timetable?.entries ?? []).map((e) => [e.id, e]));
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const facultyById = new Map(faculty.map((f) => [f.id, f]));
@@ -301,12 +314,13 @@ export function TimetablePage() {
   const cells: CellVm[][] = (department?.workingDays ?? []).map((_, dayIndex) =>
     layout.columns.map((col, periodIndex): CellVm => {
       if (col.kind === 'break') return emptyCell(dayIndex, periodIndex, col.name);
-      const entry = entries.find(
+      const slotEntries = entries.filter(
         (e) =>
           e.dayIndex === dayIndex &&
           periodIndex >= e.startPeriod &&
           periodIndex < e.startPeriod + e.durationPeriods,
       );
+      const entry = slotEntries[0];
       if (!entry) return emptyCell(dayIndex, periodIndex, null);
       if (entry.kind === 'FREE_CLASS') {
         return {
@@ -314,6 +328,32 @@ export function TimetablePage() {
           isStart: true, isContinuation: false,
           subjectCode: 'FREE', subjectName: 'FREE / SELF-STUDY', facultyName: 'Self-study',
           type: 'THEORY', breakName: null, kind: 'FREE_CLASS', isFixed: entry.isFixed ?? false,
+        };
+      }
+      if (entry.kind === 'ELECTIVE' && slotEntries.length > 1) {
+        const codes = Array.from(
+          new Set(slotEntries.map((e) => subjectById.get(e.subjectId)?.code ?? '?')),
+        );
+        const names = Array.from(
+          new Set(slotEntries.map((e) => subjectById.get(e.subjectId)?.name ?? 'Elective')),
+        );
+        const facultyNames = Array.from(
+          new Set(slotEntries.map((e) => facultyById.get(e.facultyId)?.name ?? 'Faculty')),
+        );
+        const group = deptElectiveGroups.find((g) => g.id === entry.electiveGroupId);
+        return {
+          dayIndex,
+          periodIndex,
+          entryId: entry.id,
+          isStart: periodIndex === entry.startPeriod,
+          isContinuation: periodIndex !== entry.startPeriod,
+          subjectCode: group?.name ? `${group.name} (${codes.length})` : codes.slice(0, 2).join(' / '),
+          subjectName: names.join(' / '),
+          facultyName: facultyNames.length > 1 ? `${facultyNames[0]} +${facultyNames.length - 1}` : facultyNames[0],
+          type: 'ELECTIVE',
+          breakName: null,
+          kind: 'ELECTIVE',
+          isFixed: true,
         };
       }
       const subject = subjectById.get(entry.subjectId);
@@ -378,8 +418,6 @@ export function TimetablePage() {
     activeSectionId ? c.sectionIds.length === 0 || c.sectionIds.includes(activeSectionId) : true,
   );
 
-  const hasMovePreview = [...slotConflicts.values()].some((c) => c.kind === 'MOVE');
-  const hasSwapPreview = [...slotConflicts.values()].some((c) => c.kind === 'SWAP');
   const conflictCells = new Set<string>();
   for (const c of conflictsForSection) {
     if (c.dayIndex !== null && c.periodIndex !== null) conflictCells.add(`${c.dayIndex}:${c.periodIndex}`);
@@ -511,6 +549,7 @@ export function TimetablePage() {
         faculty,
         collegeDetails: state.collegeDetails,
         breaks,
+        electiveGroups: deptElectiveGroups,
         sectionId: activeSectionId,
       });
       editor.showToast('success', 'PDF exported.');
@@ -530,6 +569,7 @@ export function TimetablePage() {
         faculty,
         collegeDetails: state.collegeDetails,
         breaks,
+        electiveGroups: deptElectiveGroups,
         sectionId: activeSectionId,
       });
       editor.showToast('success', 'Excel exported.');
@@ -540,6 +580,15 @@ export function TimetablePage() {
 
   const onCellClick = (cell: CellVm) => {
     if (!cell.entryId) return;
+    if (swapMode && editor.selectedEntryId && cell.entryId !== editor.selectedEntryId) {
+      if (cell.isFixed || cell.kind === 'CDC' || cell.kind === 'ELECTIVE') {
+        editor.showToast('warning', 'Locked CDC/Elective slots cannot be swapped.');
+        return;
+      }
+      swapSelectedWith(cell.dayIndex, cell.periodIndex);
+      return;
+    }
+    setSwapMode(false);
     editor.selectEntry(cell.entryId);
   };
 
@@ -563,6 +612,7 @@ export function TimetablePage() {
       timestamp: new Date().toISOString(),
     });
     editor.selectEntry(null);
+    setSwapMode(false);
   };
 
   const swapSelectedWith = (dayIndex: number, periodIndex: number) => {
@@ -580,6 +630,7 @@ export function TimetablePage() {
       timestamp: new Date().toISOString(),
     });
     editor.selectEntry(null);
+    setSwapMode(false);
   };
 
   const clearSelected = () => {
@@ -592,6 +643,7 @@ export function TimetablePage() {
       timestamp: new Date().toISOString(),
     });
     editor.selectEntry(null);
+    setSwapMode(false);
   };
 
   const changeFacultyForSelected = (facultyId: string) => {
@@ -1047,43 +1099,86 @@ export function TimetablePage() {
       </div>
 
       <div className="flex flex-col gap-3">
-        {editor.selectedEntryId && (
-          <div className="flex flex-wrap items-center gap-2 rounded-md bg-info-bg px-3 py-2">
-            <span className="text-xs font-medium text-info">
-              Entry selected — drag it onto a free slot to move, or onto another entry to swap — or use the actions below
-            </span>
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setSubstituteTargetEntryId(editor.selectedEntryId);
-                  setSubstituteModalOpen(true);
-                }}
-              >
-                Find Substitute…
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => setEditingEntryId(editor.selectedEntryId)}>
-                Edit…
-              </Button>
-              <Button variant="secondary" size="sm" onClick={clearSelected}>Clear</Button>
-              <Select
-                className="w-44"
-                aria-label="Change faculty for selected entry"
-                onChange={(e) => {
-                  if (e.target.value) changeFacultyForSelected(e.target.value);
-                  e.target.value = '';
-                }}
-                defaultValue=""
-              >
-                <option value="">Change faculty…</option>
-                {faculty.filter((f) => f.active).map((f) => (
-                  <option key={f.id} value={f.id}>{f.name}</option>
-                ))}
-              </Select>
+        {editor.selectedEntryId && (() => {
+          const sel = entryById.get(editor.selectedEntryId);
+          const selSub = sel ? subjectById.get(sel.subjectId) : undefined;
+          const selFac = sel ? facultyById.get(sel.facultyId) : undefined;
+          const selLocked = Boolean(sel && (sel.isFixed || sel.kind === 'CDC' || sel.kind === 'ELECTIVE'));
+          const selSlot = sel
+            ? `${department.workingDays[sel.dayIndex]?.slice(0, 3) ?? ''} ${gridColumnLabel(layout, sel.startPeriod)}`
+            : '';
+          return (
+            <div className={`flex flex-wrap items-center gap-2.5 rounded-lg border px-3.5 py-2.5 transition-colors ${
+              swapMode
+                ? 'border-sky-300 bg-sky-50/90 text-sky-950'
+                : 'border-[#d6e2ff] bg-[#f4f7ff] text-ink'
+            }`}>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="inline-flex items-center rounded bg-metric-blue px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                  {swapMode ? 'Swap Mode' : 'Selected'}
+                </span>
+                <span className="font-semibold">{selSub?.code ?? 'Session'}</span>
+                {selSlot && <span className="text-[#5b616b]">· {selSlot}</span>}
+                {selFac && <span className="hidden sm:inline text-[#5b616b]">· {selFac.name}</span>}
+                {swapMode && (
+                  <span className="ml-1 font-medium text-sky-700">
+                    Click any highlighted slot to swap
+                  </span>
+                )}
+              </div>
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                {!selLocked && (
+                  <Button
+                    variant={swapMode ? 'primary' : 'secondary'}
+                    size="sm"
+                    onClick={() => setSwapMode((v) => !v)}
+                  >
+                    {swapMode ? 'Cancel Swap' : '⇄ Swap Slot'}
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setSubstituteTargetEntryId(editor.selectedEntryId);
+                    setSubstituteModalOpen(true);
+                  }}
+                >
+                  Find Substitute…
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => setEditingEntryId(editor.selectedEntryId)}>
+                  Edit…
+                </Button>
+                <Button variant="secondary" size="sm" onClick={clearSelected}>Clear</Button>
+                <Select
+                  className="w-40"
+                  aria-label="Change faculty for selected entry"
+                  onChange={(e) => {
+                    if (e.target.value) changeFacultyForSelected(e.target.value);
+                    e.target.value = '';
+                  }}
+                  defaultValue=""
+                >
+                  <option value="">Change faculty…</option>
+                  {faculty.filter((f) => f.active).map((f) => (
+                    <option key={f.id} value={f.id}>{f.name}</option>
+                  ))}
+                </Select>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    editor.selectEntry(null);
+                    setSwapMode(false);
+                  }}
+                  aria-label="Deselect entry"
+                >
+                  ✕
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
 
       <TimetableFilterToolbar
@@ -1103,7 +1198,7 @@ export function TimetablePage() {
 
       <Card title={`${activeSection?.name ?? 'Section'} — weekly grid`}>
         <div className="overflow-x-auto pb-1">
-          <table className="min-w-full border-separate border-spacing-1 text-sm">
+          <table className="w-full min-w-[780px] table-fixed border-separate border-spacing-1 text-sm">
             <thead>
               <TimetableGridHeader
                 columns={layout.columns}
@@ -1143,36 +1238,36 @@ export function TimetablePage() {
                     const preview = slotConflicts.get(slotKey);
                     const isOwnSlot = occupied && cell.entryId === editor.selectedEntryId;
                     const isMatch = isCellMatchingFilter(cell);
+                    const isLockedCell = Boolean(cell.isFixed || cell.kind === 'CDC' || cell.kind === 'ELECTIVE');
+                    const showInteractiveTargets = isDragging || swapMode;
                     const filterDimming = isFilterActive && !isMatch ? 'opacity-25 hover:opacity-80 transition-opacity' : '';
                     const filterRing = isFilterActive && isMatch && occupied ? 'ring-2 ring-[#3b6fe0] dark:ring-[#7aa2f7] shadow-sm z-10' : '';
+                    const isTargetBlocked = Boolean(preview) || (swapMode && occupied && isLockedCell);
                     const bg = !occupied
-                      ? preview
-                        ? 'bg-rose-50/90 dark:bg-rose-950/40 hover:bg-rose-100/90'
-                        : isDragging && !isOwnSlot
-                          ? 'bg-emerald-50/80 dark:bg-emerald-950/40 hover:bg-emerald-100/80'
-                          : 'bg-[#ffffff] hover:bg-[#eef0f2]'
+                      ? isDragging && !isOwnSlot
+                        ? preview
+                          ? 'bg-[#f6f7f9] opacity-45'
+                          : 'bg-emerald-50/80 hover:bg-emerald-100/80'
+                        : 'bg-[#ffffff] hover:bg-[#f2f4f8]'
                       : isConflict
                         ? 'bg-danger-bg'
-                        : isDragging && !isOwnSlot && !preview
-                          ? 'bg-sky-50/90 dark:bg-sky-950/40 hover:bg-sky-100/90'
-                          : isDragging && !isOwnSlot && preview
-                            ? 'bg-rose-50/80 dark:bg-rose-950/30'
+                        : showInteractiveTargets && !isOwnSlot && !isTargetBlocked
+                          ? 'bg-sky-50/90 hover:bg-sky-100/90'
+                          : showInteractiveTargets && !isOwnSlot && isTargetBlocked
+                            ? 'bg-[#f3f4f6] opacity-45'
                             : cell.type === 'LAB'
-                              ? 'bg-[#e7e0fd]'
-                              : 'bg-[#dce4fd]';
-                    const previewRing =
-                      preview && !isOwnSlot
-                        ? preview.kind === 'MOVE'
-                          ? 'ring-2 ring-rose-500/80 shadow-xs'
-                          : 'ring-2 ring-[#d9a13a]/80 shadow-xs'
-                        : '';
-                    // While dragging: distinct aura on every valid drop target
-                    // (emerald ring on empty valid cells, sky ring on valid swap cells).
+                              ? 'bg-[#ece6ff]'
+                              : cell.type === 'ELECTIVE'
+                                ? 'bg-[#dff2ee]'
+                                : 'bg-[#e8eeff]';
+                    const previewRing = '';
                     const dragRing =
-                      isDragging && !isOwnSlot && !preview
+                      showInteractiveTargets && !isOwnSlot && !isTargetBlocked
                         ? occupied
-                          ? 'ring-2 ring-sky-500/90 shadow-sm'
-                          : 'ring-2 ring-emerald-500/90 shadow-sm'
+                          ? 'ring-2 ring-sky-500/80 shadow-xs'
+                          : isDragging
+                            ? 'ring-2 ring-emerald-500/80 shadow-xs'
+                            : ''
                         : '';
                     return (
                       <td
@@ -1242,33 +1337,34 @@ export function TimetablePage() {
                             aria-label={`${cell.subjectCode} ${cell.facultyName} day ${cell.dayIndex + 1} ${gridColumnLabel(layout, cell.periodIndex)}`}
                           >
                             <div className="flex items-center justify-between gap-1">
-                              <span className="block text-xs font-semibold text-ink">{cell.subjectCode}</span>
+                              <span className="min-w-0 truncate text-[11px] font-semibold tracking-tight text-ink">{cell.subjectCode}</span>
                               {isFilterActive && isMatch && (
-                                <span className="text-[9px] font-bold px-1 rounded bg-[#3b6fe0] text-white dark:bg-[#7aa2f7] dark:text-[#111112]">
+                                <span className="shrink-0 text-[9px] font-bold px-1 rounded bg-[#3b6fe0] text-white dark:bg-[#7aa2f7] dark:text-[#111112]">
                                   MATCH
                                 </span>
                               )}
                               {(cell.isFixed || cell.kind === 'CDC' || cell.kind === 'ELECTIVE') && (
-                                <span className="text-[9px] font-bold px-1 rounded bg-[#92690e] text-white" title="Locked entry (CDC/elective) — cannot be moved">
-                                  🔒{cell.kind === 'CDC' ? ' CDC' : cell.kind === 'ELECTIVE' ? ' ELE' : ''}
+                                <span
+                                  className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
+                                    cell.kind === 'ELECTIVE'
+                                      ? 'bg-[#0f766e] text-white'
+                                      : 'bg-[#8a6110] text-white'
+                                  }`}
+                                  title="Locked entry (CDC/elective) — cannot be moved"
+                                >
+                                  {cell.kind === 'CDC' ? 'CDC' : cell.kind === 'ELECTIVE' ? 'ELE' : 'LOCK'}
                                 </span>
                               )}
                               {cell.kind === 'FREE_CLASS' && (
-                                <span className="text-[9px] font-bold px-1 rounded bg-emerald-600 text-white">FREE</span>
+                                <span className="shrink-0 text-[9px] font-bold px-1 rounded bg-emerald-600 text-white">FREE</span>
                               )}
                             </div>
                             <span className="block truncate text-[10px] text-[#5b616b]">{cell.facultyName}</span>
-                            {cell.type === 'LAB' && <span className="block text-[10px] font-medium text-[#5b3fb8]">LAB (2p)</span>}
-                            {isDragging && !isOwnSlot && (
-                              preview ? (
-                                <span className="block mt-1 text-[9px] font-semibold text-rose-700 dark:text-rose-400 bg-rose-100/90 dark:bg-rose-900/60 px-1 py-0.5 rounded truncate">
-                                  ⚠️ Blocked swap
-                                </span>
-                              ) : (
-                                <span className="block mt-1 text-[9px] font-bold text-sky-700 dark:text-sky-300 bg-sky-100/90 dark:bg-sky-900/60 px-1 py-0.5 rounded truncate">
-                                  ⇄ Drop to swap
-                                </span>
-                              )
+                            {cell.type === 'LAB' && <span className="block text-[9px] font-semibold text-[#5b3fb8]">LAB (2p)</span>}
+                            {showInteractiveTargets && !isOwnSlot && !isTargetBlocked && (
+                              <span className="block mt-1 text-[9px] font-semibold text-sky-700 bg-sky-100/90 px-1 py-0.5 rounded truncate">
+                                {isDragging ? '⇄ Drop to swap' : '⇄ Click to swap'}
+                              </span>
                             )}
                           </button>
                         ) : occupied && cell.isContinuation ? (
@@ -1282,25 +1378,25 @@ export function TimetablePage() {
                         ) : (
                           <button
                             type="button"
-                            className={`h-12 w-full cursor-pointer rounded-md text-left text-[10px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-metric-blue ${
-                              preview
-                                ? 'cursor-not-allowed text-rose-600 dark:text-rose-400 font-medium'
+                            className={`h-12 w-full cursor-pointer rounded-md p-1 text-left text-[10px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-metric-blue ${
+                              isDragging && preview
+                                ? 'cursor-not-allowed text-[#5b616b]/60'
                                 : isDragging
-                                  ? 'text-emerald-700 dark:text-emerald-400 font-bold'
-                                  : 'text-[#5b616b]/50 hover:text-body-gray'
-                            } ${editor.selectedEntryId ? 'p-1.5' : ''}`}
+                                  ? 'text-emerald-700 font-bold'
+                                  : 'text-[#5b616b]/55 hover:text-body-gray'
+                            }`}
                             onClick={() => {
                               if (editor.selectedEntryId) moveSelectedTo(cell.dayIndex, cell.periodIndex);
                               else openAddSession(cell.dayIndex, cell.periodIndex);
                             }}
                             aria-label={`Empty slot day ${cell.dayIndex + 1} ${gridColumnLabel(layout, cell.periodIndex)}`}
                           >
-                            {preview ? (
-                              <span className="block truncate">✕ {preview.reason.replace(/_/g, ' ').toLowerCase()}</span>
+                            {isDragging && preview ? (
+                              <span className="block truncate">Blocked</span>
                             ) : isDragging ? (
                               <span className="flex items-center gap-1">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block animate-ping" />
-                                ↓ Drop to move
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
+                                ↓ Drop here
                               </span>
                             ) : editor.selectedEntryId ? (
                               '+ move here'
@@ -1318,25 +1414,18 @@ export function TimetablePage() {
           </table>
         </div>
         <ul className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#5b616b]" aria-label="Grid legend">
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#dce4fd] ring-1 ring-inset ring-hairline" aria-hidden="true" /> Theory</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#e7e0fd] ring-1 ring-inset ring-hairline" aria-hidden="true" /> Lab (2 periods)</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#e8eeff] ring-1 ring-inset ring-hairline" aria-hidden="true" /> Theory</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#ece6ff] ring-1 ring-inset ring-hairline" aria-hidden="true" /> Lab (2p)</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#dff2ee] ring-1 ring-inset ring-hairline" aria-hidden="true" /> Elective</li>
           <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-surface-1 ring-1 ring-inset ring-hairline" aria-hidden="true" /> Free slot</li>
           <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#fdf6e9] ring-1 ring-inset ring-[#f0dfb8]" aria-hidden="true" /> Break</li>
           <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-danger-bg ring-1 ring-inset ring-hairline" aria-hidden="true" /> Conflict</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#dce4fd] ring-2 ring-metric-blue" aria-hidden="true" /> Selected</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-danger-bg/60 ring-2 ring-danger/60" aria-hidden="true" /> Move blocked</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#dce4fd] ring-2 ring-[#d9a13a]/60" aria-hidden="true" /> Swap blocked</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#e8eeff] ring-2 ring-metric-blue" aria-hidden="true" /> Selected</li>
           <li className="flex items-center gap-1.5"><span className="text-[11px] text-[#5b616b]" aria-hidden="true">↳</span> Lab continuation</li>
         </ul>
         <p className="mt-2 text-xs text-[#5b616b]">
-          Drag an entry onto a free slot to move it, or onto another entry to swap — green rings mark valid drop targets while dragging. Prefer clicks? Click an entry to select, then click a free slot to move or right-click an entry to swap; double-click to edit subject, faculty, day or period. With nothing selected, click a free slot to add a session. Labs move as one 2-period block. Break columns (e.g. lunch) are fixed and never accept sessions.
+          Click any session to select, then use <strong>⇄ Swap Slot</strong> or drag-and-drop to move/swap. Double-click a session to edit; click an empty slot to add.
         </p>
-        {editor.selectedEntryId && (hasMovePreview || hasSwapPreview) && (
-          <p className="mt-1 text-[11px] text-rose-700/80">
-            {hasMovePreview && <span>{hasSwapPreview ? 'Red' : 'Tinted'} slots: move would be rejected. </span>}
-            {hasSwapPreview && <span>Amber slots: swap would be rejected.</span>}
-          </p>
-        )}
       </Card>
 
       {allocationSummary && (
