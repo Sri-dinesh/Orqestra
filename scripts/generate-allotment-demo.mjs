@@ -133,7 +133,9 @@ const branchPool = new Map(); // branch -> teaching codes[]
 const branchElective = new Map(); // "BRANCH|year" -> elective-only codes[3]
 
 function addFaculty(code, name, role, branches, years, staffKind) {
-  facultyRows.push([code, name, role, branches, years.join(';'), staffKind, 4, 24, '', '']);
+  // Leave minimum load unset: faculty teaching loads vary by branch and role,
+  // and a hard minimum can make otherwise feasible demo workloads impossible.
+  facultyRows.push([code, name, role, branches, years.join(';'), staffKind, '', 24, '', '']);
 }
 
 for (const b of BRANCHES) {

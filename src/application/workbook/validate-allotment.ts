@@ -664,7 +664,7 @@ export function validateElectivesSheet(
   roomLookup: RoomLookup,
   roomTypeLookup: RoomTypeLookup,
 ): SheetReport {
-  const seen = new Map<string, number>(); // group → first row
+  const seenOptions = new Map<string, number>(); // group + option subject → first row
   const rows: RowReport[] = [];
 
   // Per group: positions must be distinct; per position: room/faculty must be distinct
@@ -720,20 +720,27 @@ export function validateElectivesSheet(
       }
     }
 
-    // Eligible sections must exist
+    // Eligible sections may be entered as bare section names (resolved within
+    // the row's branch/year by plan-import) or as full natural keys.
     for (const sec of e.eligibleSections) {
-      // sec is "branch|year|section" or similar; we check by section lookup if it matches a key
-      if (!sectionLookup.has(sec)) {
+      const normalized = sec.startsWith('SEC_') ? sec.slice(4) : sec;
+      const parts = normalized.split('|');
+      const exists = sectionLookup.has(sec)
+        || (parts.length === 1 && e.year != null && sectionLookup.has(sectionKey(e.branch, e.year, normalized)))
+        || (parts.length === 3 && sectionLookup.has(sectionKey(parts[0], Number(parts[1]), parts[2])));
+      if (!exists) {
         addWarning(rr, `Eligible section "${sec}" for elective group "${e.group}" does not exist in the workspace.`);
       }
     }
 
-    // Track per-group distinctness
-    const prev = seen.get(e.group);
+    // A group is expected to appear once per option. Repeated group rows are
+    // how a workbook declares a multi-option elective basket.
+    const optionKey = `${e.group}|${e.optionSubject}`;
+    const prev = seenOptions.get(optionKey);
     if (prev != null) {
-      addWarning(rr, `Elective group "${e.group}" appears more than once; options should be listed once per group.`);
+      addError(rr, `Elective option "${e.optionSubject}" is duplicated in group "${e.group}" (first seen at row ${prev}).`);
     } else {
-      seen.set(e.group, e.row);
+      seenOptions.set(optionKey, e.row);
     }
 
     rows.push(rr);
