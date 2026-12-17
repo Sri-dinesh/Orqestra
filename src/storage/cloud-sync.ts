@@ -25,7 +25,10 @@ async function saveCloudWorkspaceNow(
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    return { ok: false, error: errData.error || res.statusText };
+    const details = Array.isArray(errData.details) && errData.details.length > 0
+      ? ` Missing section references: ${errData.details.join(', ')}.`
+      : '';
+    return { ok: false, error: `${errData.error || res.statusText}${details}` };
   }
   return res.json();
 }

@@ -614,7 +614,34 @@ export async function PUT(request: Request): Promise<Response> {
       );
     }
 
+    // Reconcile references left over from an earlier local/cloud workspace
+    // snapshot. Section IDs can differ after workbook upserts even when the
+    // branch/year/name identity is unchanged; resolve those IDs by identity
+    // before rejecting the save.
+    const persistedDepartments = await database
+      .select({ id: departments.id, code: departments.code })
+      .from(departments)
+      .where(and(eq(departments.userId, institutionId), eq(departments.termId, termId)));
+    const persistedDepartmentCode = new Map(persistedDepartments.map((department) => [department.id, department.code]));
+    const legacySectionIds = new Map<string, string>();
+    const persistedSections = await database
+      .select({ id: sections.id, departmentId: sections.departmentId, year: sections.year, name: sections.name })
+      .from(sections)
+      .where(and(eq(sections.userId, institutionId), eq(sections.termId, termId)));
+    for (const section of persistedSections) {
+      const code = persistedDepartmentCode.get(section.departmentId)?.trim().toUpperCase();
+      const targetDepartment = code ? departmentByCode.get(code) : undefined;
+      if (!targetDepartment) continue;
+      const target = sectionAliases.get(
+        `${targetDepartment.id}|${section.year}|${normalizeSectionName(section.name)}`,
+      );
+      if (target) legacySectionIds.set(section.id, target);
+    }
+
     const resolveSectionReference = (value: string): string => {
+      if (sectionIdSet.has(value)) return value;
+      const legacyMatch = legacySectionIds.get(value);
+      if (legacyMatch) return legacyMatch;
       const match = /^SEC_([^|]+)\|([^|]+)\|(.+)$/i.exec(value);
       if (!match) return value;
       const department = departmentByCode.get(match[1].trim().toUpperCase());
