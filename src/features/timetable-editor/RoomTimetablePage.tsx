@@ -4,7 +4,13 @@ import { Building2, DoorOpen } from 'lucide-react';
 import { Badge, Button, Card, PageHeader, Select } from '@/components/ui/primitives';
 import { selectTimetableForDepartment, useWorkspaceStore } from '@/state/stores/workspace-store';
 import { buildGridLayout, getDepartmentBreaks } from '@/domain/scheduler/grid-layout';
-import { TimetableGridHeader } from '@/components/ui/TimetableGridHeader';
+import {
+  SESSION_CARD_STYLES,
+  SESSION_TAG_STYLES,
+  TimetableGridShell,
+  TimetableLegend,
+  type SessionVisualKind,
+} from '@/components/ui/TimetableGrid';
 import { DepartmentNav } from '@/components/ui/DepartmentNav';
 import { DepartmentNotFound } from '@/components/ui/DepartmentNotFound';
 import { TimetableSegmentedTabs } from './components/TimetableSegmentedTabs';
@@ -16,22 +22,10 @@ interface RoomCell {
   subjectCode: string;
   subjectName: string;
   facultyName: string;
-  type: 'THEORY' | 'LAB' | 'ELECTIVE';
+  visualKind: SessionVisualKind;
   durationPeriods: number;
   isStart: boolean;
 }
-
-const SECTION_TONES = [
-  'bg-[#e8eeff] text-ink',
-  'bg-[#ece6ff] text-ink',
-  'bg-[#d8f0e2] text-ink',
-  'bg-[#fdecd8] text-ink',
-  'bg-[#fbdfe4] text-ink',
-  'bg-[#dcf0f6] text-ink',
-  'bg-[#ece8d8] text-ink',
-  'bg-[#e2e2f8] text-ink',
-  'bg-[#dce8dc] text-ink',
-];
 
 export function RoomTimetablePage() {
   const { departmentId } = useParams();
@@ -122,8 +116,16 @@ export function RoomTimetablePage() {
       const sub = subjectById.get(e.subjectId);
       const sec = sectionById.get(e.sectionId);
       const fac = facultyById.get(e.facultyId);
-      const cellType: RoomCell['type'] =
-        e.kind === 'ELECTIVE' ? 'ELECTIVE' : sub?.type === 'LAB' ? 'LAB' : 'THEORY';
+      const visualKind: SessionVisualKind =
+        e.kind === 'FREE_CLASS'
+          ? 'FREE_CLASS'
+          : e.kind === 'ELECTIVE'
+            ? 'ELECTIVE'
+            : e.kind === 'CDC'
+              ? 'CDC'
+              : sub?.type === 'LAB' || e.durationPeriods >= 2
+                ? 'LAB'
+                : 'THEORY';
       const base: Omit<RoomCell, 'isStart'> = {
         entryId: e.id,
         sectionId: e.sectionId,
@@ -131,7 +133,7 @@ export function RoomTimetablePage() {
         subjectCode: e.kind === 'FREE_CLASS' ? 'FREE' : (sub?.code ?? '?'),
         subjectName: e.kind === 'FREE_CLASS' ? 'Free / Self-Study' : (sub?.name ?? 'Unknown Subject'),
         facultyName: e.kind === 'FREE_CLASS' ? 'Self-study' : (fac?.name ?? 'Unknown Faculty'),
-        type: cellType,
+        visualKind,
         durationPeriods: e.durationPeriods,
       };
 
@@ -180,11 +182,6 @@ export function RoomTimetablePage() {
       peakDay,
     };
   }, [department, activeRoom, layout, roomSessionsBySlot]);
-
-  const sectionTone = (sectionId: string) => {
-    const idx = sections.findIndex((s) => s.id === sectionId);
-    return SECTION_TONES[(idx < 0 ? 0 : idx) % SECTION_TONES.length];
-  };
 
   if (!department) {
     return <DepartmentNotFound requestedId={departmentId} targetPage="room-timetable" />;
@@ -291,92 +288,66 @@ export function RoomTimetablePage() {
                 </span>
               }
             >
-              <div className="overflow-x-auto pb-1">
-                <table className="w-full min-w-[760px] table-fixed border-separate border-spacing-1 text-sm">
-                  <thead>
-                    <TimetableGridHeader
-                      columns={layout.columns}
-                      periodTimings={department.periodTimings}
-                      breaks={breaks}
-                    />
-                  </thead>
-                  <tbody>
-                    {department.workingDays.map((day, dayIndex) => (
-                      <tr key={day}>
-                        <th
-                          scope="row"
-                          className="whitespace-nowrap rounded-lg bg-[#eef0f2] px-2.5 text-[11px] font-semibold text-[#121417]"
-                        >
-                          {day.slice(0, 3)}
-                        </th>
-
-                        {layout.columns.map((col, colIdx) => {
-                          if (col.kind === 'break') {
-                            return (
-                              <td
-                                key={colIdx}
-                                className="rounded-lg bg-[#fdf6e9] p-1 align-middle ring-1 ring-inset ring-[#f0dfb8]"
-                                title={col.name}
+              <TimetableGridShell
+                workingDays={department.workingDays}
+                columns={layout.columns}
+                periodTimings={department.periodTimings}
+                breaks={breaks}
+                renderTeachingCell={(dayIndex, _col, colIdx) => {
+                  const cell = roomSessionsBySlot.get(`${dayIndex}:${colIdx}`);
+                  if (!cell) {
+                    return (
+                      <td
+                        key={colIdx}
+                        className="rounded-lg p-1 align-middle text-center"
+                        style={SESSION_CARD_STYLES.EMPTY}
+                      >
+                        <span className="flex min-h-[54px] items-center justify-center text-[10px] text-[#94a3b8]">
+                          Vacant
+                        </span>
+                      </td>
+                    );
+                  }
+                  const tag = SESSION_TAG_STYLES[cell.visualKind];
+                  return (
+                    <td
+                      key={colIdx}
+                      className="rounded-lg p-0 align-top"
+                      style={SESSION_CARD_STYLES[cell.visualKind]}
+                      title={`${cell.sectionName} · ${cell.subjectName} — ${cell.facultyName}`}
+                    >
+                      {cell.isStart ? (
+                        <div className="flex min-h-[60px] flex-col justify-between px-2 py-1.5">
+                          <div>
+                            <span className="block truncate text-[11.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">
+                              {cell.subjectCode}
+                            </span>
+                            <span className="mt-0.5 block truncate text-[10px] text-[#475569]">
+                              {cell.sectionName} · {cell.facultyName}
+                            </span>
+                          </div>
+                          {tag && (
+                            <div className="mt-1">
+                              <span
+                                className="inline-block rounded px-1.5 py-0.5 text-[9px] font-semibold"
+                                style={tag.style}
                               >
-                                <span className="block rounded-md p-1.5 text-center text-[10px] font-semibold uppercase tracking-wide text-[#92690e]">
-                                  🍽 {col.name}
-                                </span>
-                              </td>
-                            );
-                          }
-
-                          const slotKey = `${dayIndex}:${colIdx}`;
-                          const cell = roomSessionsBySlot.get(slotKey);
-
-                          if (cell) {
-                            return (
-                              <td
-                                key={colIdx}
-                                className={`rounded-lg p-1.5 align-top ${sectionTone(cell.sectionId)}`}
-                                title={`${cell.sectionName} · ${cell.subjectName} — ${cell.facultyName}`}
-                              >
-                                {cell.isStart ? (
-                                  <div>
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="min-w-0 truncate text-[11px] font-semibold text-ink">
-                                        {cell.subjectCode}
-                                      </span>
-                                      <span className="shrink-0 rounded bg-white/75 px-1 py-0.5 text-[9px] font-bold text-ink">
-                                        {cell.sectionName}
-                                      </span>
-                                    </div>
-                                    <span className="block truncate text-[10px] text-[#5b616b]">
-                                      {cell.facultyName}
-                                    </span>
-                                    {cell.type === 'LAB' && (
-                                      <span className="block text-[9px] font-semibold text-[#5b3fb8]">
-                                        LAB ({cell.durationPeriods}p)
-                                      </span>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <span className="block p-1 text-[10px] text-[#5b616b]">
-                                    ↳ {cell.subjectCode}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          }
-
-                          return (
-                            <td
-                              key={colIdx}
-                              className="h-12 rounded-lg bg-[#ffffff] p-1.5 text-center align-middle ring-1 ring-inset ring-[#e1e4e8]/60"
-                            >
-                              <span className="text-[10px] text-[#5b616b]/45">Vacant</span>
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                                {cell.visualKind === 'LAB' ? `LAB · ${cell.durationPeriods}p` : tag.label}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex min-h-[60px] flex-col justify-center px-2 py-1.5 text-[10px] text-[#7c3aed]/80">
+                          <span className="truncate font-medium">↳ {cell.subjectCode}</span>
+                          <span className="text-[9px] text-[#94a3b8]">cont.</span>
+                        </div>
+                      )}
+                    </td>
+                  );
+                }}
+              />
+              <TimetableLegend />
             </Card>
           )}
         </>

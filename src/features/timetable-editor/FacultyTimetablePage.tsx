@@ -5,6 +5,13 @@ import { Badge, Button, Card, PageHeader, Select } from '@/components/ui/primiti
 import { selectTimetableForDepartment, useWorkspaceStore } from '@/state/stores/workspace-store';
 import { buildGridLayout, getDepartmentBreaks, gridColumnLabel } from '@/domain/scheduler/grid-layout';
 import { TimetableGridHeader } from '@/components/ui/TimetableGridHeader';
+import {
+  SESSION_CARD_STYLES,
+  SESSION_TAG_STYLES,
+  TimetableGridShell,
+  TimetableLegend,
+  type SessionVisualKind,
+} from '@/components/ui/TimetableGrid';
 import { ExportPreviewModal } from '@/components/ui/ExportPreviewModal';
 import { SubstituteModal } from '@/components/ui/SubstituteModal';
 import { DepartmentNav } from '@/components/ui/DepartmentNav';
@@ -20,20 +27,8 @@ interface FacultyCell {
   subjectName: string;
   durationPeriods: number;
   isStart: boolean;
+  visualKind: SessionVisualKind;
 }
-
-/** Section accent colors for the grid (mirror of section-grid palette family). */
-const SECTION_TONES = [
-  'bg-[#dce4fd] text-ink',
-  'bg-[#e7e0fd] text-ink',
-  'bg-[#d8f0e2] text-ink',
-  'bg-[#fdecd8] text-ink',
-  'bg-[#fbdfe4] text-ink',
-  'bg-[#dcf0f6] text-ink',
-  'bg-[#ece8d8] text-ink',
-  'bg-[#e2e2f8] text-ink',
-  'bg-[#dce8dc] text-ink',
-];
 
 export function FacultyTimetablePage() {
   const { departmentId } = useParams();
@@ -108,6 +103,14 @@ export function FacultyTimetablePage() {
       if (e.facultyId !== activeFacultyId) continue;
       const subject = subjectById.get(e.subjectId);
       const section = sectionById.get(e.sectionId);
+      const visualKind: SessionVisualKind =
+        e.kind === 'ELECTIVE'
+          ? 'ELECTIVE'
+          : e.kind === 'CDC'
+            ? 'CDC'
+            : subject?.type === 'LAB' || e.durationPeriods >= 2
+              ? 'LAB'
+              : 'THEORY';
       for (let p = e.startPeriod; p < e.startPeriod + e.durationPeriods; p++) {
         map.set(`${e.dayIndex}:${p}`, {
           sectionId: e.sectionId,
@@ -116,6 +119,7 @@ export function FacultyTimetablePage() {
           subjectName: subject?.name ?? 'Unknown subject',
           durationPeriods: e.durationPeriods,
           isStart: p === e.startPeriod,
+          visualKind,
         });
       }
     }
@@ -155,11 +159,6 @@ export function FacultyTimetablePage() {
   }
   const busyDays = dailyLoad.filter((v) => v > 0).length;
   const freePeriods = dayCount * ppd - weeklyLoad;
-
-  const sectionTone = (sectionId: string) => {
-    const idx = sections.findIndex((s) => s.id === sectionId);
-    return SECTION_TONES[(idx < 0 ? 0 : idx) % SECTION_TONES.length];
-  };
 
   return (
     <div className="space-y-6">
@@ -279,66 +278,71 @@ export function FacultyTimetablePage() {
           )}
 
           <Card title={`${activeFaculty?.name ?? 'Faculty'} — weekly schedule across all sections`}>
-            <div className="overflow-x-auto pb-1">
-              <table className="min-w-full border-separate border-spacing-1 text-sm">
-                <thead>
-                  <TimetableGridHeader
-                    columns={layout.columns}
-                    periodTimings={department.periodTimings}
-                    breaks={breaks}
-                  />
-                </thead>
-                <tbody>
-                  {Array.from({ length: dayCount }, (_, dayIndex) => (
-                    <tr key={dayIndex}>
-                      <th className="whitespace-nowrap rounded-lg bg-surface-2 px-2.5 text-[11px] font-semibold text-ink">
-                        {department.workingDays[dayIndex].slice(0, 3)}
-                      </th>
-                      {layout.columns.map((col, periodIndex) => {
-                        if (col.kind === 'break') {
-                          return (
-                            <td key={periodIndex} className="rounded-lg bg-[#fdf6e9] p-1 align-middle ring-1 ring-inset ring-[#f0dfb8]">
-                              <span
-                                className="block rounded-md p-1.5 text-center text-[10px] font-semibold uppercase tracking-wide text-[#92690e]"
-                                aria-label={`${col.name} — ${department.workingDays[dayIndex]}`}
-                              >
-                                🍽 {col.name}
-                              </span>
-                            </td>
-                          );
-                        }
-                        const cell = cellBySlot.get(`${dayIndex}:${periodIndex}`);
-                        if (!cell) {
-                          return (
-                            <td key={periodIndex} className="rounded-lg bg-surface-1 p-1">
-                              <span className="block h-12" aria-label={`Free ${gridColumnLabel(layout, periodIndex)}`} />
-                            </td>
-                          );
-                        }
-                        const tone = sectionTone(cell.sectionId);
-                        return (
-                          <td key={periodIndex} className={`rounded-lg p-1 align-top ${tone}`}>
-                            {cell.isStart ? (
-                              <div className="p-1.5">
-                                <span className="block text-xs font-semibold text-ink">{cell.subjectCode}</span>
-                                <span className="block truncate text-[10px] text-[#5b616b]">{cell.sectionName}</span>
-                                {cell.durationPeriods >= 2 && (
-                                  <span className="block text-[10px] font-medium text-[#5b3fb8]">LAB (2p)</span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="block p-1.5 text-[10px] text-[#5b616b]">↳ {cell.subjectCode}</span>
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="mt-3 text-xs text-[#5b616b]">
-              Read-only view: every session this faculty member teaches, across all sections. Cell colors identify the section. Use the section timetable to edit sessions.
+            <TimetableGridShell
+              workingDays={department.workingDays}
+              columns={layout.columns}
+              periodTimings={department.periodTimings}
+              breaks={breaks}
+              renderTeachingCell={(dayIndex, _col, periodIndex) => {
+                const cell = cellBySlot.get(`${dayIndex}:${periodIndex}`);
+                if (!cell) {
+                  return (
+                    <td
+                      key={periodIndex}
+                      className="rounded-lg p-1 align-middle text-center"
+                      style={SESSION_CARD_STYLES.EMPTY}
+                    >
+                      <span
+                        className="flex min-h-[54px] items-center justify-center text-[10px] text-[#94a3b8]"
+                        aria-label={`Free ${gridColumnLabel(layout, periodIndex)}`}
+                      >
+                        Free
+                      </span>
+                    </td>
+                  );
+                }
+                const tag = SESSION_TAG_STYLES[cell.visualKind];
+                return (
+                  <td
+                    key={periodIndex}
+                    className="rounded-lg p-0 align-top"
+                    style={SESSION_CARD_STYLES[cell.visualKind]}
+                    title={`${cell.subjectName} — ${cell.sectionName}`}
+                  >
+                    {cell.isStart ? (
+                      <div className="flex min-h-[60px] flex-col justify-between px-2 py-1.5">
+                        <div>
+                          <span className="block truncate text-[11.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">
+                            {cell.subjectCode}
+                          </span>
+                          <span className="mt-0.5 block truncate text-[10px] font-medium text-[#475569]">
+                            {cell.sectionName}
+                          </span>
+                        </div>
+                        {tag && (
+                          <div className="mt-1">
+                            <span
+                              className="inline-block rounded px-1.5 py-0.5 text-[9px] font-semibold"
+                              style={tag.style}
+                            >
+                              {cell.visualKind === 'LAB' ? `LAB · ${cell.durationPeriods}p` : tag.label}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex min-h-[60px] flex-col justify-center px-2 py-1.5 text-[10px] text-[#7c3aed]/80">
+                        <span className="truncate font-medium">↳ {cell.subjectCode}</span>
+                        <span className="text-[9px] text-[#94a3b8]">cont.</span>
+                      </div>
+                    )}
+                  </td>
+                );
+              }}
+            />
+            <TimetableLegend />
+            <p className="mt-2 text-xs text-[#64748b]">
+              Read-only view: every session this faculty member teaches across all sections. Use the section timetable to edit sessions.
             </p>
           </Card>
         </>

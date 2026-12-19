@@ -3,7 +3,13 @@ import { Link, useParams } from 'react-router-dom';
 import { Badge, Button, Card, PageHeader } from '@/components/ui/primitives';
 import { selectTimetableForDepartment, useWorkspaceStore } from '@/state/stores/workspace-store';
 import { buildGridLayout, getDepartmentBreaks, gridColumnLabel } from '@/domain/scheduler/grid-layout';
-import { TimetableGridHeader } from '@/components/ui/TimetableGridHeader';
+import {
+  SESSION_CARD_STYLES,
+  SESSION_TAG_STYLES,
+  TimetableGridShell,
+  TimetableLegend,
+  type SessionVisualKind,
+} from '@/components/ui/TimetableGrid';
 import { ExportPreviewModal } from '@/components/ui/ExportPreviewModal';
 import { DepartmentNav } from '@/components/ui/DepartmentNav';
 import { DepartmentNotFound } from '@/components/ui/DepartmentNotFound';
@@ -26,20 +32,8 @@ interface MasterCell {
   durationPeriods: number;
   isStart: boolean;
   type: 'THEORY' | 'LAB' | 'ELECTIVE';
+  visualKind: SessionVisualKind;
 }
-
-/** Section accent colors (same palette family as the faculty view). */
-const SECTION_TONES = [
-  'bg-[#dce4fd] text-ink',
-  'bg-[#e7e0fd] text-ink',
-  'bg-[#d8f0e2] text-ink',
-  'bg-[#fdecd8] text-ink',
-  'bg-[#fbdfe4] text-ink',
-  'bg-[#dcf0f6] text-ink',
-  'bg-[#ece8d8] text-ink',
-  'bg-[#e2e2f8] text-ink',
-  'bg-[#dce8dc] text-ink',
-];
 
 /**
  * Institution-wide master timetable: every section of the department in one
@@ -134,6 +128,16 @@ export function MasterTimetablePage() {
             seenElectiveSectionSlot.add(key);
           }
           const group = e.electiveGroupId ? groupById.get(e.electiveGroupId) : undefined;
+          const visualKind: SessionVisualKind =
+            e.kind === 'FREE_CLASS'
+              ? 'FREE_CLASS'
+              : e.kind === 'ELECTIVE'
+                ? 'ELECTIVE'
+                : e.kind === 'CDC'
+                  ? 'CDC'
+                  : subject?.type === 'LAB' || e.durationPeriods >= 2
+                    ? 'LAB'
+                    : 'THEORY';
           chips.push({
             slot,
             cell: {
@@ -147,6 +151,7 @@ export function MasterTimetablePage() {
               durationPeriods: e.durationPeriods,
               isStart: p === e.startPeriod,
               type: e.kind === 'ELECTIVE' ? 'ELECTIVE' : (subject?.type ?? 'THEORY'),
+              visualKind,
             },
           });
         }
@@ -231,10 +236,6 @@ export function MasterTimetablePage() {
   // Grid columns: teaching periods plus inserted break columns (e.g. lunch).
   const layout = buildGridLayout(ppd, deptBreaks);
 
-  const sectionTone = (sectionId: string) => {
-    const idx = sections.findIndex((s) => s.id === sectionId);
-    return SECTION_TONES[(idx < 0 ? 0 : idx) % SECTION_TONES.length];
-  };
   const sectionName = (sectionId: string) =>
     sections.find((s) => s.id === sectionId)?.name ?? 'Unknown';
 
@@ -361,103 +362,86 @@ export function MasterTimetablePage() {
             : 'All sections — weekly schedule'
         }
       >
-        <div className="overflow-x-auto pb-1">
-          <table className="min-w-full border-separate border-spacing-1 text-sm">
-            <thead>
-              <TimetableGridHeader
-                columns={layout.columns}
-                periodTimings={department.periodTimings}
-                breaks={breaks}
-              />
-            </thead>
-            <tbody>
-              {Array.from({ length: dayCount }, (_, dayIndex) => (
-                <tr key={dayIndex}>
-                  <th className="whitespace-nowrap rounded-lg bg-surface-2 px-2.5 text-[11px] font-semibold text-ink">
-                    {department.workingDays[dayIndex].slice(0, 3)}
-                  </th>
-                  {layout.columns.map((col, periodIndex) => {
-                    if (col.kind === 'break') {
-                      return (
-                        <td key={periodIndex} className="rounded-lg bg-[#fdf6e9] p-1 align-middle ring-1 ring-inset ring-[#f0dfb8]">
-                          <span
-                            className="block rounded-md p-1.5 text-center text-[10px] font-semibold uppercase tracking-wide text-[#92690e]"
-                            aria-label={`${col.name} — ${department.workingDays[dayIndex]}`}
-                          >
-                            🍽 {col.name}
-                          </span>
-                        </td>
-                      );
-                    }
-                    const key = `${dayIndex}:${periodIndex}`;
-                    const all = cellBySlot.get(key) ?? [];
-                    const chips = all.filter((c) => visibleSections.some((s) => s.id === c.sectionId));
-                    if (chips.length === 0) {
-                      return (
-                        <td key={periodIndex} className="rounded-lg bg-surface-1 p-1">
-                          <span className="block h-14" aria-label={`Free ${gridColumnLabel(layout, periodIndex)}`} />
-                        </td>
-                      );
-                    }
+        <TimetableGridShell
+          workingDays={department.workingDays}
+          columns={layout.columns}
+          periodTimings={department.periodTimings}
+          breaks={breaks}
+          minWidthClass="min-w-[960px]"
+          renderTeachingCell={(dayIndex, _col, periodIndex) => {
+            const key = `${dayIndex}:${periodIndex}`;
+            const all = cellBySlot.get(key) ?? [];
+            const chips = all.filter((c) => visibleSections.some((s) => s.id === c.sectionId));
+            if (chips.length === 0) {
+              return (
+                <td
+                  key={periodIndex}
+                  className="rounded-lg p-1 align-middle text-center"
+                  style={SESSION_CARD_STYLES.EMPTY}
+                >
+                  <span
+                    className="flex min-h-[54px] items-center justify-center text-[10px] text-[#94a3b8]"
+                    aria-label={`Free ${gridColumnLabel(layout, periodIndex)}`}
+                  >
+                    Free
+                  </span>
+                </td>
+              );
+            }
+            return (
+              <td key={periodIndex} className="rounded-lg bg-[#f8fafc] p-1 align-top">
+                <div className="flex flex-col gap-1">
+                  {chips.map((chip) => {
+                    const isMatch = isChipMatching(chip);
+                    const chipDimming = isFilterActive && !isMatch ? 'opacity-25 hover:opacity-80 transition-opacity' : '';
+                    const chipHighlight = isFilterActive && isMatch ? 'ring-2 ring-[#3b6fe0] shadow-sm z-10' : '';
+                    const tag = SESSION_TAG_STYLES[chip.visualKind];
                     return (
-                      <td key={periodIndex} className="rounded-lg bg-surface-1 p-0.5 align-top">
-                        <div className="flex flex-col gap-0.5">
-                          {chips.map((chip) => {
-                            const isMatch = isChipMatching(chip);
-                            const chipDimming = isFilterActive && !isMatch ? 'opacity-25 hover:opacity-80 transition-opacity' : '';
-                            const chipHighlight = isFilterActive && isMatch ? 'ring-2 ring-[#3b6fe0] dark:ring-[#7aa2f7] shadow-sm z-10' : '';
-                            return (
-                              <div
-                                key={`${chip.sectionId}-${chip.entryId}-${periodIndex}`}
-                                className={`rounded-md px-1.5 py-1 transition-all duration-150 ${sectionTone(chip.sectionId)} ${chipHighlight} ${chipDimming}`}
-                                title={`${sectionName(chip.sectionId)} · ${chip.subjectName} — ${chip.facultyName}`}
+                      <div
+                        key={`${chip.sectionId}-${chip.entryId}-${periodIndex}`}
+                        className={`rounded-md px-1.5 py-1 transition-all duration-150 ${chipHighlight} ${chipDimming}`}
+                        style={SESSION_CARD_STYLES[chip.visualKind]}
+                        title={`${sectionName(chip.sectionId)} · ${chip.subjectName} — ${chip.facultyName}`}
+                      >
+                        {chip.isStart ? (
+                          <>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="block truncate text-[11px] font-semibold text-[#0f172a]">
+                                {chip.subjectCode}
+                              </span>
+                              {isFilterActive && isMatch && (
+                                <span className="shrink-0 rounded bg-[#3b6fe0] px-1 text-[9px] font-bold text-white">
+                                  MATCH
+                                </span>
+                              )}
+                            </div>
+                            <span className="block truncate text-[10px] text-[#475569]">
+                              {focusSectionId ? chip.facultyName : `${sectionName(chip.sectionId)} · ${chip.facultyName}`}
+                            </span>
+                            {tag && (
+                              <span
+                                className="mt-0.5 inline-block rounded px-1 py-0.5 text-[8.5px] font-semibold"
+                                style={tag.style}
                               >
-                                {chip.isStart ? (
-                                  <>
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="block truncate text-[11px] font-semibold text-ink">
-                                        {chip.subjectCode}
-                                      </span>
-                                      {isFilterActive && isMatch && (
-                                        <span className="text-[9px] font-bold px-1 rounded bg-[#3b6fe0] text-white dark:bg-[#7aa2f7] dark:text-[#111112]">
-                                          MATCH
-                                        </span>
-                                      )}
-                                    </div>
-                                    <span className="block truncate text-[10px] text-[#5b616b]">
-                                      {focusSectionId ? chip.facultyName : `${sectionName(chip.sectionId)} · ${chip.facultyName}`}
-                                    </span>
-                                    {chip.durationPeriods >= 2 && (
-                                      <span className="block text-[10px] font-medium text-[#5b3fb8]">LAB (2p)</span>
-                                    )}
-                                  </>
-                                ) : (
-                                  <span className="block text-[10px] text-[#5b616b]">↳ {chip.subjectCode}</span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </td>
+                                {chip.visualKind === 'LAB' ? `LAB · ${chip.durationPeriods}p` : tag.label}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="block text-[10px] text-[#7c3aed]/80">↳ {chip.subjectCode}</span>
+                        )}
+                      </div>
                     );
                   })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                </div>
+              </td>
+            );
+          }}
+        />
 
-        {/* Legend: section color key */}
-        <ul className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-[#5b616b]" aria-label="Section color legend">
-          {sections.map((s) => (
-            <li key={s.id} className="flex items-center gap-1.5">
-              <span className={`h-3.5 w-5 rounded ring-1 ring-inset ring-hairline ${sectionTone(s.id)}`} aria-hidden="true" />
-              {s.name}
-            </li>
-          ))}
-        </ul>
-        <p className="mt-2 text-xs text-[#5b616b]">
-          Read-only overview of every section in {department.code}. Filter with the section chips above; hover a cell for subject and faculty details. Labs span two periods. Use the section view to edit.
+        <TimetableLegend />
+        <p className="mt-2 text-xs text-[#64748b]">
+          Read-only overview of every section in {department.code}. Filter with the section chips above; hover a cell for subject and faculty details. Use the section view to edit.
         </p>
       </Card>
 
