@@ -13,6 +13,7 @@ describe('Institutional RBAC Authorization Guards', () => {
     role: 'ADMIN',
     departmentId: null,
     facultyId: null,
+    sectionId: null,
     isOwner: true,
   };
 
@@ -22,6 +23,7 @@ describe('Institutional RBAC Authorization Guards', () => {
     role: 'HOD',
     departmentId: 'dept_cse',
     facultyId: 'fac_anita',
+    sectionId: null,
     isOwner: false,
   };
 
@@ -31,6 +33,7 @@ describe('Institutional RBAC Authorization Guards', () => {
     role: 'FACULTY',
     departmentId: 'dept_cse',
     facultyId: 'fac_kumar',
+    sectionId: null,
     isOwner: false,
   };
 

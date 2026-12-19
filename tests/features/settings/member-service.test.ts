@@ -6,11 +6,8 @@ import {
   removeMemberOrInvitation,
 } from '@/features/settings/member-service';
 
-vi.mock('@/storage/cloud-sync', () => ({
-  getAuthHeaders: vi.fn().mockResolvedValue({
-    'Content-Type': 'application/json',
-    Authorization: 'Bearer test-token',
-  }),
+vi.mock('@/auth/request', () => ({
+  fetchWithAuth: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
 }));
 
 describe('member-service', () => {

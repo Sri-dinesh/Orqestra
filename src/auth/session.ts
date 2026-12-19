@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { authClient } from './client';
 
 export type AuthSessionResult = Awaited<ReturnType<typeof authClient.getSession>>;
@@ -22,6 +22,7 @@ export function notifyAuthChange() {
 }
 
 export function useAuthSession() {
+  const lastSessionCheckAt = useRef(0);
   const [state, setState] = useState<{
     data: AuthSessionData;
     isPending: boolean;
@@ -32,22 +33,34 @@ export function useAuthSession() {
     error: null,
   });
 
-  const checkSession = useCallback(async (isMounted: () => boolean) => {
+  const checkSession = useCallback(async (isMounted: () => boolean, refresh = false) => {
     try {
-      const result = await authClient.getSession();
+      const result = refresh
+        ? await authClient.getSession({ query: { disableCookieCache: true } })
+        : await authClient.getSession();
       if (!isMounted()) return;
-      setState({
-        data: result.data,
-        isPending: false,
-        error: result.error ? new Error(result.error.message) : null,
+      lastSessionCheckAt.current = Date.now();
+      setState((current) => {
+        if (result.error && current.data?.session) {
+          return { ...current, isPending: false, error: null };
+        }
+        return {
+          data: result.data,
+          isPending: false,
+          error: result.error ? new Error(result.error.message) : null,
+        };
       });
     } catch (error: unknown) {
       if (!isMounted()) return;
-      setState({
-        data: null,
+      setState((current) => ({
+        data: current.data,
         isPending: false,
-        error: error instanceof Error ? error : new Error('Unable to check the authentication session.'),
-      });
+        error: current.data?.session
+          ? null
+          : error instanceof Error
+            ? error
+            : new Error('Unable to check the authentication session.'),
+      }));
     }
   }, []);
 
@@ -61,6 +74,15 @@ export function useAuthSession() {
       void checkSession(isMounted);
     };
 
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        Date.now() - lastSessionCheckAt.current > 5 * 60 * 1000
+      ) {
+        void checkSession(isMounted, true);
+      }
+    };
+
     const handleStorage = (event: StorageEvent) => {
       if (event.key === 'orqestra_auth_pulse') {
         void checkSession(isMounted);
@@ -69,11 +91,17 @@ export function useAuthSession() {
 
     window.addEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
     window.addEventListener('storage', handleStorage);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const refreshTimer = window.setInterval(() => {
+      void checkSession(isMounted, true);
+    }, 15 * 60 * 1000);
 
     return () => {
       active = false;
       window.removeEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
       window.removeEventListener('storage', handleStorage);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(refreshTimer);
     };
   }, [checkSession]);
 

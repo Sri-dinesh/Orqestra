@@ -13,7 +13,7 @@ interface CellData {
   title: string;
   faculty: string;
   facultyCode: string;
-  kind: 'THEORY' | 'LAB';
+  kind: 'THEORY' | 'LAB' | 'ELECTIVE';
   lane: 'lane-0' | 'lane-1' | 'lane-2' | 'lane-3' | 'lane-4';
   room: string;
 }

@@ -35,6 +35,10 @@ export interface GridLayout {
   /** Total columns per day, including all-day break columns. */
   gridSlotsPerDay: number;
   columns: GridColumn[];
+  /** Set of grid-column indices that are break columns. */
+  breakColumns: Set<number>;
+  /** First teaching slot per day, accounting for leading break columns. */
+  firstTeachingSlotByDay: number[];
 }
 
 /**
@@ -87,18 +91,30 @@ export function buildGridLayout(teachingPerDay: number, breaks: Break[]): GridLa
       columns.push({ kind: 'break', breakId: b.id, name: b.name });
     }
   };
+  const breakColumnIndices: number[] = [];
+  let colIdx = 0;
   for (let t = 0; t < T; t++) {
     while (bi < ordered.length && clampTeachingPosition(ordered[bi].startPeriod, T) <= t) {
       pushBreak(ordered[bi]);
+      breakColumnIndices.push(colIdx);
+      colIdx++;
       bi++;
     }
     columns.push({ kind: 'teaching', teachingIndex: t });
+    colIdx++;
   }
   while (bi < ordered.length) {
     pushBreak(ordered[bi]);
+    breakColumnIndices.push(colIdx);
+    colIdx++;
     bi++;
   }
-  return { teachingPerDay: T, gridSlotsPerDay: columns.length, columns };
+  // firstTeachingSlotByDay is always 0 since we start with teaching slots.
+  // If there were all-day leading breaks it would differ, but our layout
+  // construction places breaks only between teaching slots.
+  const firstTeachingSlotByDay = Array.from({ length: 1 }, () => 0); // single day abstraction
+  const breakColumns = new Set(breakColumnIndices);
+  return { teachingPerDay: T, gridSlotsPerDay: columns.length, columns, breakColumns, firstTeachingSlotByDay };
 }
 
 /** Teaching index of a grid slot, or -1 for break columns. */

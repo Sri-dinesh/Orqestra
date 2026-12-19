@@ -16,8 +16,9 @@ import type { WorkingDay } from "@/domain/enums";
 import { BUILT_IN_PRESETS, applyPresetWithTimetable } from "@/application/presets";
 import { useEditorStore } from "@/state/stores/editor-store";
 import { flushPersistence } from "@/hooks/usePersistence";
-import { CheckCircle2, Circle, Sparkles, Trash2, BookOpen, ArrowRight, UserPlus } from "lucide-react";
+import { CheckCircle2, Circle, Sparkles, Trash2, BookOpen, ArrowRight, FileSpreadsheet, UserPlus } from "lucide-react";
 import { InviteMemberModal } from "@/features/settings/InviteMemberModal";
+import { AllotmentImportModal } from "@/components/ui/AllotmentImportModal";
 
 type DeptStatus =
   | "NOT_CONFIGURED"
@@ -84,6 +85,7 @@ export function DashboardPage() {
   const isAdmin = role === 'ADMIN';
   const [showCreate, setShowCreate] = useState(false);
   const [showBlueprints, setShowBlueprints] = useState(false);
+  const [allotmentImportOpen, setAllotmentImportOpen] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [applyingPresetId, setApplyingPresetId] = useState<string | null>(null);
   const [deletingTimetable, setDeletingTimetable] = useState<{
@@ -201,6 +203,10 @@ export function DashboardPage() {
               )}
               <Button onClick={() => setShowCreate((v) => !v)}>
                 {showCreate ? "Cancel" : "Create Department"}
+              </Button>
+              <Button variant="secondary" onClick={() => setAllotmentImportOpen(true)} className="flex items-center gap-1.5">
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#3b6fe0]" />
+                <span>Import Allotment Workbook</span>
               </Button>
             </div>
           ) : (
@@ -684,6 +690,11 @@ export function DashboardPage() {
       <InviteMemberModal
         isOpen={inviteModalOpen}
         onClose={() => setInviteModalOpen(false)}
+      />
+
+      <AllotmentImportModal
+        isOpen={allotmentImportOpen}
+        onClose={() => setAllotmentImportOpen(false)}
       />
     </div>
   );

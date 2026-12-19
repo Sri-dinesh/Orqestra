@@ -9,14 +9,14 @@ import { withVersion } from '@/application/timetable-versioning';
 import { ManualCancellationToken } from '@/scheduler-runtime/scheduler-runner';
 import { buildConfigurationSnapshot } from '@/domain/configuration/normalize';
 import { DEFAULT_GENERATION_SETTINGS, DEFAULT_HARD_CONSTRAINTS, DEFAULT_SOFT_WEIGHTS } from '@/domain/policies';
+import { generateInstitutionTimetables } from '@/domain/scheduler/engine';
 import { getDepartmentBreaks } from '@/domain/scheduler/grid-layout';
 import type { TimetableConfiguration } from '@/domain/models';
 import { DepartmentNav } from '@/components/ui/DepartmentNav';
 import { PeriodTimingsModal } from '@/components/ui/PeriodTimingsModal';
 import { DepartmentNotFound } from '@/components/ui/DepartmentNotFound';
 import { Clock, Sparkles, AlertTriangle, ArrowRight, Trash2 } from 'lucide-react';
-import { saveTimetableToCloud } from '@/storage/cloud-sync';
-import { getActiveTermId } from '@/storage/term-manager';
+import { exportFacultyWorkload } from '@/application/export-service';
 import { flushPersistence } from '@/hooks/usePersistence';
 
 export function GeneratePage() {
@@ -60,6 +60,7 @@ export function GeneratePage() {
   const cancelToken = useRef<ManualCancellationToken | null>(null);
 
   const [seedInput, setSeedInput] = useState('');
+  const [scope, setScope] = useState<'DEPARTMENT' | 'INSTITUTION'>('DEPARTMENT');
   const [showRegenConfirm, setShowRegenConfirm] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -69,7 +70,8 @@ export function GeneratePage() {
     setDeleting(true);
     try {
       state.removeTimetable(existingTimetable.id);
-      await flushPersistence();
+      const saveResult = await flushPersistence();
+      if (!saveResult.ok) throw new Error(saveResult.error || 'Cloud save failed.');
       editor.showToast('success', `Timetable for ${department.code} has been deleted.`);
       setShowDeleteModal(false);
     } catch (err) {
@@ -122,6 +124,13 @@ export function GeneratePage() {
       faculty,
       rooms: rooms.filter((r) => !r.departmentId || r.departmentId === department.id),
       breaks,
+      teachingAllotments: state.teachingAllotments.filter((a) =>
+        sections.some((section) => section.id === a.sectionId),
+      ),
+      fixedSessions: state.fixedSessions.filter((f) =>
+        sections.some((section) => section.id === f.sectionId),
+      ),
+      electiveGroups: state.electiveGroups.filter((g) => g.departmentId === department.id),
       hardConstraints: DEFAULT_HARD_CONSTRAINTS,
       softWeights: DEFAULT_SOFT_WEIGHTS,
       generationSettings: (() => {
@@ -135,17 +144,29 @@ export function GeneratePage() {
         };
       })(),
     };
-  }, [department, sections, subjects, faculty, rooms, breaks, seedInput, state.generationSettingsOverrides]);
+  }, [
+    department,
+    sections,
+    subjects,
+    faculty,
+    rooms,
+    breaks,
+    state.teachingAllotments,
+    state.fixedSessions,
+    state.electiveGroups,
+    seedInput,
+    state.generationSettingsOverrides,
+  ]);
 
   const departmentRooms = department ? rooms.filter((r) => !r.departmentId || r.departmentId === department.id) : [];
 
   const totalSessions = sections.reduce(
-    (acc, s) =>
-      acc +
-      s.subjectRequirements.reduce((a, r) => {
-        const sub = subjects.find((x) => x.id === r.subjectId);
-        return a + (sub ? r.sessionsPerWeek * (sub.type === 'LAB' ? 2 : 1) : 0);
-      }, 0),
+    (acc, s) => acc + s.subjectRequirements.reduce((a, r) => {
+                    const sub = subjects.find((x) => x.id === r.subjectId);
+                    return a + (sub ? r.sessionsPerWeek * sub.durationPeriods : 0);
+                  }, 0) + state.electiveGroups
+      .filter((group) => group.departmentId === departmentId && group.sectionsEligible?.includes(s.id))
+      .reduce((sum, group) => sum + (group.slotPositions?.length ?? 0) * (department?.workingDays.length ?? 0), 0),
     0,
   );
   const totalLabBlocks = subjects.filter((s) => s.type === 'LAB' && s.active).length;
@@ -158,6 +179,7 @@ export function GeneratePage() {
         faculty,
         breaks,
         rooms: departmentRooms,
+        electiveGroups: state.electiveGroups.filter((group) => group.departmentId === departmentId),
       })
     : {
         verdict: 'IMPOSSIBLE_OR_INVALID',
@@ -168,6 +190,38 @@ export function GeneratePage() {
       };
 
   const running = gen.status === 'VALIDATING' || gen.status === 'PREPARING' || gen.status === 'SEARCHING' || gen.status === 'OPTIMIZING' || gen.status === 'FINAL_VALIDATION';
+
+  // Institution scope is gated per branch: the run is allowed when at least
+  // one branch is feasible (infeasible branches report as failures); the
+  // active department's own preflight verdict must not block other branches.
+  const institutionFeasibleCount = useMemo(() => {
+    if (scope !== 'INSTITUTION') return 0;
+    const svc = new GenerationService();
+    let feasible = 0;
+    for (const dept of state.departments) {
+      try {
+        const verdict = svc.preflight({
+          department: dept,
+          sections: state.sections.filter((s) => s.departmentId === dept.id),
+          subjects: state.subjects.filter((s) => s.departmentId === dept.id),
+          faculty: state.faculty.filter((f) => f.departmentId === dept.id),
+          breaks: getDepartmentBreaks(state.breaks, dept.id),
+          rooms: state.rooms.filter((r) => !r.departmentId || r.departmentId === dept.id),
+          electiveGroups: state.electiveGroups.filter((group) => group.departmentId === dept.id),
+        }).verdict;
+        if (verdict === 'READY') feasible++;
+      } catch {
+        // A branch that cannot even be preflighted counts as infeasible.
+      }
+    }
+    return feasible;
+  }, [scope, state.departments, state.sections, state.subjects, state.faculty, state.rooms, state.breaks]);
+
+  const startDisabled =
+    running ||
+    (scope === 'INSTITUTION'
+      ? state.departments.length === 0 || institutionFeasibleCount === 0
+      : preflight.verdict !== 'READY');
 
   // Clear the stale result card whenever the configuration or verdict changes,
   // so an old "Generation completed" never sits next to a new failure.
@@ -246,11 +300,13 @@ export function GeneratePage() {
 
         state.upsertTimetable(finalTimetable);
         state.setActiveTimetable(finalTimetable.id);
-        void saveTimetableToCloud(finalTimetable, getActiveTermId(), result.metrics);
         gen.complete(result.metrics!);
+        const saveResult = await flushPersistence();
         editor.showToast(
-          'success',
-          `Generated ${result.timetable.entries.length} sessions. Score: ${result.metrics?.finalScore ?? '—'}. Seed: ${result.metadata?.seed}`,
+          saveResult.ok ? 'success' : 'warning',
+          saveResult.ok
+            ? `Generated and saved ${result.timetable.entries.length} sessions. Score: ${result.metrics?.finalScore ?? '—'}. Seed: ${result.metadata?.seed}`
+            : `Generated ${result.timetable.entries.length} sessions locally, but cloud save failed: ${saveResult.error || 'database unavailable'}`,
         );
       } else if (result.status === 'CANCELLED') {
         gen.cancel();
@@ -280,7 +336,99 @@ export function GeneratePage() {
     }
   };
 
+  /** Institution-wide run: sequential per-branch solves with carried faculty occupancy (engine §7.10 fallback). */
+  const executeInstitutionGeneration = async () => {
+    const token = new ManualCancellationToken();
+    cancelToken.current = token;
+    gen.startJob(`job_${Date.now()}`);
+    try {
+      const deptBreaks = (deptId: string) => getDepartmentBreaks(state.breaks, deptId);
+      const branches = state.departments.map((dept) => {
+        const dSections = state.sections.filter((s) => s.departmentId === dept.id && s.active);
+        const dSubjects = state.subjects.filter((s) => s.departmentId === dept.id);
+        const dFaculty = state.faculty.filter((f) => f.departmentId === dept.id);
+        const dRooms = state.rooms.filter((r) => !r.departmentId || r.departmentId === dept.id);
+        const branchConfig: TimetableConfiguration = {
+          workingDays: dept.workingDays,
+          periodsPerDay: dept.periodsPerDay,
+          periodDefinitions: Array.from({ length: dept.periodsPerDay }, (_, i) => ({
+            index: i,
+            label: `Period ${i + 1}`,
+          })),
+          sections: dSections,
+          subjects: dSubjects,
+          faculty: dFaculty,
+          rooms: dRooms,
+          breaks: deptBreaks(dept.id),
+          teachingAllotments: state.teachingAllotments.filter((a) => dSections.some((s) => s.id === a.sectionId)),
+          fixedSessions: state.fixedSessions.filter((f) => dSections.some((s) => s.id === f.sectionId)),
+          electiveGroups: state.electiveGroups.filter((g) => g.departmentId === dept.id),
+          hardConstraints: DEFAULT_HARD_CONSTRAINTS,
+          softWeights: DEFAULT_SOFT_WEIGHTS,
+          generationSettings: { ...DEFAULT_GENERATION_SETTINGS },
+        };
+        return { department: dept, sections: dSections, subjects: dSubjects, faculty: dFaculty, config: branchConfig };
+      });
+      const outcome = generateInstitutionTimetables({
+        branches,
+        maxDurationMs: DEFAULT_GENERATION_SETTINGS.maxSearchDurationMs,
+        maxExploredNodes: DEFAULT_GENERATION_SETTINGS.maxExploredNodes,
+        cancellation: token,
+        seed: seedInput.trim() ? Number(seedInput) : null,
+      });
+      let succeeded = 0;
+      const failures: string[] = [];
+      for (const branch of outcome.branches) {
+        const dept = state.departments.find((d) => d.id === branch.departmentId);
+        if (branch.result.status === 'COMPLETED' && branch.result.timetable) {
+          const branchTimetable = {
+            ...branch.result.timetable,
+            name: dept ? `Timetable — ${dept.code}` : 'Timetable',
+            configurationSnapshot: buildConfigurationSnapshot(
+              branches.find((b) => b.department.id === branch.departmentId)?.config as TimetableConfiguration,
+            ),
+          };
+          state.upsertTimetable(branchTimetable);
+          succeeded++;
+        } else {
+          failures.push(`${dept?.code ?? branch.departmentId}: ${branch.result.status}`);
+        }
+      }
+      const saveResult = succeeded > 0 ? await flushPersistence() : { ok: true as const };
+      const noBranchesDiag = [{ code: 'GENERATION_ERROR', message: 'No departments to generate timetables for.', sectionIds: [], subjectIds: [], facultyIds: [], suggestions: [] }];
+      const firstMetrics = outcome.branches.find((b) => b.result.status === 'COMPLETED' && b.result.metrics)?.result.metrics;
+      if (outcome.branches.length === 0) {
+        gen.impossible(noBranchesDiag);
+        editor.showToast('error', 'Institution run failed — no departments configured.');
+      } else if (failures.length === 0) {
+        if (firstMetrics) gen.complete(firstMetrics); else gen.impossible(noBranchesDiag);
+        editor.showToast(
+          saveResult.ok ? 'success' : 'warning',
+          saveResult.ok
+            ? `Institution run complete: ${succeeded}/${outcome.branches.length} branches solved (run ${outcome.runId}).`
+            : `Institution run generated locally, but database save failed: ${saveResult.error || 'database unavailable'}`,
+        );
+      } else if (succeeded > 0) {
+        if (firstMetrics) gen.complete(firstMetrics); else gen.impossible(noBranchesDiag);
+        editor.showToast(
+          'warning',
+          `Institution run finished with failures — ${failures.join('; ')}${saveResult.ok ? '' : `; database save failed: ${saveResult.error || 'database unavailable'}`}`,
+        );
+      } else {
+        gen.impossible(outcome.branches.flatMap((b) => b.result.diagnostics ?? []));
+        editor.showToast('error', `Institution run failed — ${failures.join('; ')}`);
+      }
+    } catch (err: any) {
+      gen.impossible([{ code: 'GENERATION_ERROR', message: err?.message || 'Engine error', sectionIds: [], subjectIds: [], facultyIds: [], suggestions: [] }]);
+      editor.showToast('error', `Institution generation failed: ${err?.message || 'engine error'}`);
+    }
+  };
+
   const handleStartClick = () => {
+    if (scope === 'INSTITUTION') {
+      void executeInstitutionGeneration();
+      return;
+    }
     if (existingTimetable) {
       setShowRegenConfirm(true);
     } else {
@@ -338,6 +486,28 @@ export function GeneratePage() {
 
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <Card title="Pre-generation summary">
+          <div className="mb-4 flex gap-2" role="group" aria-label="Generation scope">
+            <Button
+              variant={scope === 'DEPARTMENT' ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => setScope('DEPARTMENT')}
+            >
+              This department
+            </Button>
+            <Button
+              variant={scope === 'INSTITUTION' ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => setScope('INSTITUTION')}
+            >
+              Whole institution ({state.departments.length} branches)
+            </Button>
+          </div>
+          {scope === 'INSTITUTION' && (
+            <p className="mb-4 text-xs text-body-gray">
+              Solves every department in deterministic branch order with shared faculty occupancy carried across branches,
+              so a teacher is never double-booked institution-wide. Each branch's timetable is saved under its department.
+            </p>
+          )}
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
             <dt className="text-body-gray">Sections</dt><dd className="text-right font-medium text-ink">{sections.length}</dd>
             <dt className="text-body-gray">Working days</dt><dd className="text-right font-medium text-ink">{department.workingDays.length}</dd>
@@ -595,14 +765,39 @@ export function GeneratePage() {
           )}
 
           <div className="mt-5 flex flex-wrap items-center gap-2">
-            <Button onClick={handleStartClick} disabled={running || preflight.verdict !== 'READY'} aria-busy={running}>
-              {running ? 'Generating…' : existingTimetable ? 'Regenerate timetable' : 'Generate timetable'}
+            <Button onClick={handleStartClick} disabled={startDisabled} aria-busy={running}>
+              {running
+                ? 'Generating…'
+                : scope === 'INSTITUTION'
+                  ? 'Generate institution timetables'
+                  : existingTimetable
+                    ? 'Regenerate timetable'
+                    : 'Generate timetable'}
             </Button>
+            {scope === 'INSTITUTION' && !running && state.departments.length > 0 && (
+              <span className="text-xs text-body-gray">
+                {institutionFeasibleCount}/{state.departments.length} branches feasible
+                {institutionFeasibleCount < state.departments.length ? ' — infeasible branches are reported on run' : ''}
+              </span>
+            )}
             {existingTimetable && !running && (
               <>
                 <Link to={`/departments/${department.id}/timetable`}>
                   <Button variant="secondary">View active timetable →</Button>
                 </Link>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    try {
+                      exportFacultyWorkload({ timetable: existingTimetable, department, sections, subjects, faculty, breaks, rankBands: existingTimetable.configurationSnapshot?.rankBands });
+                      editor.showToast('success', 'Faculty workload report downloaded.');
+                    } catch (err: any) {
+                      editor.showToast('error', `Workload export failed: ${err?.message || 'export error'}`);
+                    }
+                  }}
+                >
+                  Export workload (XLSX)
+                </Button>
                 <Button
                   variant="danger"
                   onClick={() => setShowDeleteModal(true)}

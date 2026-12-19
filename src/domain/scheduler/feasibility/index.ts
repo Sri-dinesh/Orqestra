@@ -3,6 +3,7 @@ import type {
   Department,
   Faculty,
   GenerationDiagnostic,
+  ElectiveGroup,
   Room,
   Section,
   Subject,
@@ -10,6 +11,8 @@ import type {
 import { validateConfiguration } from '../../configuration/validate';
 import type { ConfigurationValidationResult } from '../../configuration/validate';
 import { clampTeachingPosition } from '../grid-layout';
+import { advisorFacultyIdSet, isFirstPeriodBanned } from '../../models';
+import { defaultDurationFor } from '../../configuration/normalize';
 
 export interface FeasibilityInput {
   department: Department;
@@ -20,6 +23,16 @@ export interface FeasibilityInput {
   breaks?: Break[];
   /** Physical rooms and laboratories for capacity & concurrency preflight. */
   rooms?: Room[];
+  /** Elective baskets reserve their selected positions on every working day. */
+  electiveGroups?: ElectiveGroup[];
+  /** Phase 3: rank-band load limits per faculty rank. */
+  rankBands?: import('../../models').RankBand[];
+  /** Phase 3: first teaching slot per day (grid coordinate, accounting for break columns). */
+  firstTeachingSlotByDay?: number[];
+  /** Phase 3: number of grid columns per day, including all-day break columns. */
+  gridSlotsPerDay?: number;
+  /** Whether cadence (H18) is enforced; only then is the cadence capacity check applied. */
+  enforceCadence?: boolean;
 }
 
 export interface SectionCapacityReport {
@@ -27,7 +40,18 @@ export interface SectionCapacityReport {
   requiredPeriods: number;
   weeklyCapacity: number;
   labSessions: number;
+  /** Lab capacity for the section's longest lab block (2 periods when it has no labs). */
   labCapacity: number;
+  /** Required lab sessions keyed by block duration (e.g. `{ 2: 1, 3: 2 }`). */
+  labSessionsByDuration: Record<number, number>;
+  /** Weekly non-overlapping block capacity keyed by block duration. */
+  labCapacityByDuration: Record<number, number>;
+}
+
+/** Block duration actually reserved by a subject (theory = 1, lab = 2..3). */
+export function blockDurationOf(subject: Subject): number {
+  const duration = Math.floor(subject.durationPeriods);
+  return duration >= 1 ? duration : defaultDurationFor(subject.type);
 }
 
 export interface FacultyWorkloadReport {
@@ -45,13 +69,23 @@ export interface FeasibilityResult {
   diagnostics: GenerationDiagnostic[];
 }
 
-/** Required periods per section including lab double-counting (§4.1). */
+/**
+ * Required periods per section, counting each session's real block duration
+ * (§4.1): theory 1, labs 2 or 3. Lab demand is also split by duration so
+ * capacity can be checked with the correct block size (C23).
+ */
 export function computeSectionRequirement(
   section: Section,
   subjects: Subject[],
-): { requiredPeriods: number; labSessions: number; missingSubjects: string[] } {
+): {
+  requiredPeriods: number;
+  labSessions: number;
+  labSessionsByDuration: Record<number, number>;
+  missingSubjects: string[];
+} {
   let requiredPeriods = 0;
   let labSessions = 0;
+  const labSessionsByDuration: Record<number, number> = {};
   const missingSubjects: string[] = [];
   for (const req of section.subjectRequirements) {
     const subject = subjects.find((s) => s.id === req.subjectId);
@@ -59,11 +93,14 @@ export function computeSectionRequirement(
       if (req.sessionsPerWeek > 0) missingSubjects.push(req.subjectId);
       continue;
     }
-    const duration = subject.type === 'LAB' ? 2 : 1;
+    const duration = blockDurationOf(subject);
     requiredPeriods += req.sessionsPerWeek * duration;
-    if (subject.type === 'LAB') labSessions += req.sessionsPerWeek;
+    if (subject.type === 'LAB') {
+      labSessions += req.sessionsPerWeek;
+      labSessionsByDuration[duration] = (labSessionsByDuration[duration] ?? 0) + req.sessionsPerWeek;
+    }
   }
-  return { requiredPeriods, labSessions, missingSubjects };
+  return { requiredPeriods, labSessions, labSessionsByDuration, missingSubjects };
 }
 
 /**
@@ -117,15 +154,18 @@ export function computeUsableCapacity(
 }
 
 /**
- * Theoretical maximum non-overlapping 2-period lab blocks per section per
- * week (§4.3): within each day, free teaching runs — split at all-day break
- * columns and excluding day-specific blocks — contribute floor(run / 2).
+ * Theoretical maximum non-overlapping lab blocks per section per week (§4.3):
+ * within each day, free teaching runs — split at all-day break columns and
+ * excluding day-specific blocks — contribute floor(run / duration). Defaults
+ * to a 2-period block; pass 3 for 3-period labs.
  */
 export function computeLabCapacity(
   workingDaysCount: number,
   teachingPerDay: number,
   breaks: Break[] = [],
+  durationPeriods = 2,
 ): number {
+  const duration = Math.max(1, Math.floor(durationPeriods));
   const splits = allDaySplitPositions(teachingPerDay, breaks);
   let capacity = 0;
   for (let day = 0; day < workingDaysCount; day++) {
@@ -135,13 +175,13 @@ export function computeLabCapacity(
       let run = 0;
       for (let t = bounds[s]; t < bounds[s + 1]; t++) {
         if (blocked.has(t)) {
-          capacity += Math.floor(run / 2);
+          capacity += Math.floor(run / duration);
           run = 0;
         } else {
           run++;
         }
       }
-      capacity += Math.floor(run / 2);
+      capacity += Math.floor(run / duration);
     }
   }
   return capacity;
@@ -168,13 +208,50 @@ export function computeFacultyWorkload(
       if (!subject.eligibleSectionIds.includes(section.id)) continue;
       const req = section.subjectRequirements.find((r) => r.subjectId === subject.id);
       if (!req || req.sessionsPerWeek === 0) continue;
-      demand += req.sessionsPerWeek * (subject.type === 'LAB' ? 2 : 1);
+      demand += req.sessionsPerWeek * blockDurationOf(subject);
     }
     if (demand > 0) {
       total += Math.ceil(demand / subject.eligibleFacultyIds.length);
     }
   }
   return total;
+}
+
+/** Phase 3: cadence infeasibility check (H18).
+ * 
+ * Even if a faculty has enough total weekly capacity, cadence enforcement
+ * (≥1 free period between consecutive classes) reduces usable periods per day.
+ * With cadence enforced, at most ceil(periodsPerDay/2) periods per day can
+ * be scheduled (alternating with gaps). If required > days × ceil(perDay/2),
+ * cadence makes scheduling impossible.
+ */
+export function isCadenceInfeasible(
+  _faculty: Faculty,
+  requiredPeriods: number,
+  workingDaysCount: number,
+  teachingPerDay: number,
+  firstTeachingSlotByDay?: number[],
+  _breakColumns?: Set<number>,
+): boolean {
+  // Cadence (H18) applies to every faculty member, not only those with a
+  // first-period ban (H21). The ban only narrows the usable window below.
+  void _breakColumns;
+  
+  // If first period is banned, we lose at least one slot per day
+  const effectivePerDay = firstTeachingSlotByDay
+    ? Math.min(...firstTeachingSlotByDay.map((slot, day) => {
+        const daySlots = teachingPerDay - (day < firstTeachingSlotByDay.length ? slot : 0);
+        return Math.max(0, daySlots);
+      }))
+    : teachingPerDay;
+  
+  if (effectivePerDay <= 0) return requiredPeriods > 0;
+  
+  // With cadence, max periods per day = ceil(effectivePerDay / 2)
+  const maxWithCadencePerDay = Math.ceil(effectivePerDay / 2);
+  const totalMax = workingDaysCount * maxWithCadencePerDay;
+  
+  return requiredPeriods > totalMax;
 }
 
 /** Diagnostics that advise but do not make generation impossible. */
@@ -184,6 +261,10 @@ const WARNING_CODES = new Set([
   'ROOM_CONCURRENCY_SHORTAGE',
   'ROOM_CAPACITY_DEFICIT',
   'ROOM_LAB_MISSING',
+  'FACULTY_UNDERLOAD',
+  'FACULTY_OVERLOAD',
+  'FACULTY_CADENCE_INFEASIBLE',
+  'FIRST_PERIOD_BAN_INFEASIBLE',
 ]);
 
 /** Full preflight analysis. Returns structured diagnostics, never throws. */
@@ -217,24 +298,43 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
     department.periodsPerDay,
     breaks,
   );
-  const labCapacity = computeLabCapacity(
-    department.workingDays.length,
-    department.periodsPerDay,
-    breaks,
-  );
+  const labCapacityCache = new Map<number, number>();
+  const labCapacityFor = (duration: number): number => {
+    const cached = labCapacityCache.get(duration);
+    if (cached !== undefined) return cached;
+    const value = computeLabCapacity(
+      department.workingDays.length,
+      department.periodsPerDay,
+      breaks,
+      duration,
+    );
+    labCapacityCache.set(duration, value);
+    return value;
+  };
 
   const sectionReports: SectionCapacityReport[] = [];
   for (const section of activeSections) {
-    const { requiredPeriods, labSessions, missingSubjects } = computeSectionRequirement(
-      section,
-      subjects,
-    );
+    const { requiredPeriods: requiredCorePeriods, labSessions, labSessionsByDuration, missingSubjects } =
+      computeSectionRequirement(section, subjects);
+    const electivePeriods = (input.electiveGroups ?? []).reduce((total, group) => {
+      if (!group.sectionsEligible?.includes(section.id)) return total;
+      return total + (group.slotPositions?.length ?? 0) * department.workingDays.length;
+    }, 0);
+    const requiredPeriods = requiredCorePeriods + electivePeriods;
+    const labDurations = Object.keys(labSessionsByDuration).map(Number).sort((a, b) => a - b);
+    const labCapacityByDuration: Record<number, number> = {};
+    for (const duration of labDurations.length > 0 ? labDurations : [2]) {
+      labCapacityByDuration[duration] = labCapacityFor(duration);
+    }
+    const longestLab = labDurations.length > 0 ? labDurations[labDurations.length - 1] : 2;
     const report: SectionCapacityReport = {
       sectionId: section.id,
       requiredPeriods,
       weeklyCapacity,
       labSessions,
-      labCapacity,
+      labCapacity: labCapacityByDuration[longestLab] ?? 0,
+      labSessionsByDuration,
+      labCapacityByDuration,
     };
     sectionReports.push(report);
 
@@ -252,15 +352,22 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
         ],
       });
     }
-    if (labSessions > labCapacity) {
-      diagnostics.push({
-        code: 'INSUFFICIENT_LAB_CAPACITY',
-        message: `Section "${section.name}" requires ${labSessions} lab blocks but at most ${labCapacity} non-overlapping blocks fit in the week.`,
-        sectionIds: [section.id],
-        subjectIds: [],
-        facultyIds: [],
-        suggestions: ['Reduce lab sessions or increase periods per day.', 'Review laboratory capacity.'],
-      });
+    for (const duration of labDurations) {
+      const required = labSessionsByDuration[duration] ?? 0;
+      const capacity = labCapacityByDuration[duration] ?? 0;
+      if (required > capacity) {
+        diagnostics.push({
+          code: 'INSUFFICIENT_LAB_CAPACITY',
+          message: `Section "${section.name}" requires ${required} ${duration}-period lab block(s) but at most ${capacity} non-overlapping block(s) fit in the week.`,
+          sectionIds: [section.id],
+          subjectIds: [],
+          facultyIds: [],
+          suggestions: [
+            'Reduce lab sessions or increase periods per day.',
+            'Review laboratory capacity.',
+          ],
+        });
+      }
     }
     if (missingSubjects.length > 0) {
       diagnostics.push({
@@ -281,7 +388,7 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
         subjectIds: [],
         facultyIds: [],
         suggestions: [
-          `Add or raise weekly sessions so requirements sum to ${weeklyCapacity} periods (labs count as 2 periods each).`,
+          `Add or raise weekly sessions so requirements sum to ${weeklyCapacity} periods (labs count as 2–3 periods each).`,
           'Fully-packed timetables require demand to exactly match capacity.',
         ],
       });
@@ -291,8 +398,42 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
   const facultyReports: FacultyWorkloadReport[] = [];
   for (const f of faculty) {
     if (!f.active) continue;
-    const required = computeFacultyWorkload(f, activeSections, subjects);
+    const electiveRequired = (input.electiveGroups ?? []).reduce((total, group) => {
+      const optionCount = group.options.filter((option) => option.facultyId === f.id).length;
+      return total + optionCount * (group.slotPositions?.length ?? 0) * department.workingDays.length;
+    }, 0);
+    const required = computeFacultyWorkload(f, activeSections, subjects) + electiveRequired;
     const weeklyCap = f.maxPeriodsPerWeek ?? weeklyCapacity;
+
+    // Phase 3: compute safe periods per day after first-period ban
+    const days = input.department.workingDays.length;
+    const firstSlot = input.firstTeachingSlotByDay?.[0] ?? 0;
+    const perDaySafe = Math.max(0, (input.gridSlotsPerDay ?? 0) - firstSlot);
+    const capacity = days * perDaySafe;
+
+    // Phase 3: first-period ban capacity check (H21) — banned faculty
+    // (stored flag, HOD/principal, or class advisor) must fit in the
+    // periods remaining after each day's first teaching slot.
+    if (
+      isFirstPeriodBanned(f, advisorFacultyIdSet(sections)) &&
+      input.firstTeachingSlotByDay &&
+      input.gridSlotsPerDay
+    ) {
+      if (required > capacity) {
+        diagnostics.push({
+          code: 'FIRST_PERIOD_BAN_INFEASIBLE',
+          message: `Faculty "${f.name}" blocks the first period but has ${required} periods to schedule across ${days} days with only ${perDaySafe} usable periods after the first period per day (capacity ${capacity}).`,
+          sectionIds: [],
+          subjectIds: [],
+          facultyIds: [f.id],
+          suggestions: [
+            'Reduce required sessions for this faculty.',
+            'Lower the first teaching slot so more periods fit after it.',
+            'Disable the first-period ban for this faculty.',
+          ],
+        });
+      }
+    }
     const report: FacultyWorkloadReport = {
       facultyId: f.id,
       requiredPeriods: required,
@@ -301,7 +442,9 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
     };
     facultyReports.push(report);
 
-    if (required === 0) {
+    const servesAsAdvisor = advisorFacultyIdSet(activeSections).has(f.id);
+    const isInstitutionLeader = f.isHod || f.isPrincipal;
+    if (required === 0 && !servesAsAdvisor && !isInstitutionLeader) {
       diagnostics.push({
         code: 'FACULTY_UNASSIGNED',
         message: `Faculty "${f.name}" is not eligible for any subject and will receive no teaching sessions.`,
@@ -314,7 +457,7 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
       });
     }
 
-    if (required > weeklyCap) {
+      if (required > weeklyCap) {
       diagnostics.push({
         code: 'FACULTY_CAPACITY_EXCEEDED',
         message: `Faculty "${f.name}" requires ${required} periods weekly but capacity is ${weeklyCap}.`,
@@ -327,6 +470,63 @@ export function analyzeFeasibility(input: FeasibilityInput): FeasibilityResult {
           'Raise the faculty weekly cap.',
         ],
       });
+    }
+
+    // Phase 3: rank-band load limits (H19-H20).
+    if (input.rankBands && input.rankBands.length > 0) {
+      const band = input.rankBands.find((b) => b.rank === f.rank);
+      if (band) {
+        const min = band.minPeriodsPerWeek;
+        const max = band.maxPeriodsPerWeek;
+        if (min !== null && min !== undefined && required < min) {
+          diagnostics.push({
+            code: 'FACULTY_UNDERLOAD',
+            message: `Faculty "${f.name}" (rank ${f.rank}) is allotted ${required} periods but the ${f.rank} band requires at least ${min} periods per week.`,
+            sectionIds: [],
+            subjectIds: [],
+            facultyIds: [f.id],
+            suggestions: [
+              'Add more sections teaching this faculty\'s subjects.',
+              'Widen the rank band range.',
+            ],
+          });
+        }
+        if (max !== null && max !== undefined && required > max) {
+          diagnostics.push({
+            code: 'FACULTY_OVERLOAD',
+            message: `Faculty "${f.name}" (rank ${f.rank}) is allotted ${required} periods but the ${f.rank} band caps at ${max} periods per week.`,
+            sectionIds: [],
+            subjectIds: [],
+            facultyIds: [f.id],
+            suggestions: [
+              'Remove some sections from this faculty\'s subject pool.',
+              'Widen the rank band range.',
+            ],
+          });
+        }
+      }
+    }
+
+    // Phase 3: cadence infeasibility check (H18) — applies to ALL faculty
+    // when cadence is enforced; the first-period ban only narrows the window.
+    if (input.enforceCadence && input.firstTeachingSlotByDay && input.gridSlotsPerDay) {
+      const cadenceRequired = required;
+      const safePerDay = isFirstPeriodBanned(f, advisorFacultyIdSet(sections)) ? perDaySafe : input.gridSlotsPerDay;
+      const maxWithCadence = days * Math.ceil(safePerDay / 2);
+      if (cadenceRequired > maxWithCadence) {
+        diagnostics.push({
+          code: 'FACULTY_CADENCE_INFEASIBLE',
+          message: `Faculty "${f.name}" requires ${cadenceRequired} periods, but with cadence enforcement (≥1 free period between classes) only ${maxWithCadence} periods fit across ${days} days (capacity ${maxWithCadence}).`,
+          sectionIds: [],
+          subjectIds: [],
+          facultyIds: [f.id],
+          suggestions: [
+            'Reduce required sessions.',
+            'Disable first-period ban.',
+            'Increase periods per day.',
+          ],
+        });
+      }
     }
   }
 

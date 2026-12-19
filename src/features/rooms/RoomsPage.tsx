@@ -60,7 +60,7 @@ export function RoomsPage() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingRoomId, setEditingRoomId] = useState<string | null>(null);
-  const [filterType, setFilterType] = useState<'ALL' | 'GENERAL' | 'THEORY' | 'LAB'>('ALL');
+  const [filterType, setFilterType] = useState<'ALL' | 'GENERAL' | 'THEORY' | 'LAB' | 'ELECTIVE'>('ALL');
 
   const [form, setForm] = useState<RoomFormState>({
     code: '',

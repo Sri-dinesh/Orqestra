@@ -35,6 +35,22 @@ export function applyEditCommand(
   const entries = [...timetable.entries];
   const affected: string[] = [];
 
+  // Locked entries (CDC / fixed / elective) can never be edited (H03, H12).
+  // This guard runs before any mutation so both executeCommand and
+  // previewCommand reject stale drags instead of validating a moved CDC.
+  const isLocked = (e: TimetableEntry | undefined): boolean =>
+    !!e && (e.isFixed === true || e.kind === 'CDC' || e.kind === 'ELECTIVE');
+  const payloadIds = (): string[] => {
+    const pl = command.payload as unknown as Record<string, unknown>;
+    const ids = [pl.entryId, pl.entryAId, pl.entryBId].filter((v): v is string => typeof v === 'string');
+    return ids;
+  };
+  for (const id of payloadIds()) {
+    if (isLocked(entries.find((e) => e.id === id))) {
+      return { entries, affected: [], error: 'LOCKED_ENTRY_EDIT' };
+    }
+  }
+
   switch (command.operation) {
     case 'MOVE_ENTRY': {
       const { entryId, dayIndex, startPeriod } = command.payload as EditCommandPayloads['MOVE_ENTRY'];

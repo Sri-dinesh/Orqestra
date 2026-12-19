@@ -1,21 +1,34 @@
 /** Core domain entities (source of truth for structure; see schemas for runtime validation). */
 
 import type {
+  AllotmentId,
   DepartmentId,
+  ElectiveGroupId,
+  ElectiveOptionId,
   FacultyId,
+  FixedSessionId,
   RequirementId,
   SectionId,
   SubjectId,
   TimetableEntryId,
   RoomId,
   BreakId,
+  RunId,
 } from './ids';
 import type {
+  AvailabilityMode,
+  BatchMode,
   ConflictSeverity,
   ConflictType,
   DepartmentStatus,
   EntrySource,
+  FacultyRank,
+  GenerationScope,
   InstitutionalRole,
+  PriorityTier,
+  RoomBindingMode,
+  SessionKind,
+  StaffKind,
   SubjectType,
   TimetableStatus,
   WorkingDay,
@@ -80,6 +93,13 @@ export interface Department {
   updatedAt: string;
 }
 
+/** One lab batch of a section (e.g. "A1" with 30 students). */
+export interface LabBatch {
+  id: string;
+  name: string;
+  studentCount: number;
+}
+
 export interface Section {
   id: SectionId;
   departmentId: DepartmentId;
@@ -93,6 +113,16 @@ export interface Section {
   /** Class advisor name shown on official exports. */
   classAdvisor?: string;
   active: boolean;
+  /** Linked homeroom (canonical when set; `roomNo` stays as the display label). */
+  roomId?: RoomId | null;
+  /** How the section is bound to a room; defaults to FIXED_HOMEROOM when `roomId` is set. */
+  roomBindingMode?: RoomBindingMode;
+  /** Linked class advisor (canonical when set; `classAdvisor` stays as the display label). */
+  classAdvisorFacultyId?: FacultyId | null;
+  /** Lab batch split; empty means the whole section attends labs together. */
+  labBatches?: LabBatch[];
+  /** Final-year sections may receive free classes in rooms vacated by labs (§C11). */
+  isFinalYear?: boolean;
 }
 
 export interface SubjectRequirement {
@@ -114,6 +144,16 @@ export interface Subject {
   eligibleFacultyIds: FacultyId[];
   eligibleSectionIds: SectionId[];
   active: boolean;
+  /** LAB only: whether a section's batches run simultaneously or one after another. */
+  batchMode?: BatchMode;
+  /** LAB only: how many batches the section splits into (defaults to its batch count). */
+  labBatchesPerSection?: number;
+  /** LAB only: pool of lab instructors who can staff a batch alongside the teacher. */
+  labInstructorIds?: FacultyId[];
+  isElective?: boolean;
+  electiveGroupId?: ElectiveGroupId | null;
+  /** Soft preference: rooms this subject should be placed in when possible. */
+  preferredRoomIds?: RoomId[];
 }
 
 export interface FacultyAvailability {
@@ -136,6 +176,115 @@ export interface Faculty {
   maxPeriodsPerDay: number | null;
   maxPeriodsPerWeek: number | null;
   active: boolean;
+  /** Academic rank; null means unset (no load band enforced). */
+  rank?: FacultyRank | null;
+  /** Teaching, lab-running, or both; defaults to TEACHING. */
+  staffKind?: StaffKind;
+  /** Institution-wide teaching eligibility; `departmentId` stays the home branch. */
+  departmentIds?: DepartmentId[];
+  isHod?: boolean;
+  isPrincipal?: boolean;
+  /** Phase 3: rank-band load limits per faculty rank. */
+  minPeriodsPerWeek?: number | null;
+  /** Availability mode for this faculty member. */
+  availabilityMode?: AvailabilityMode;
+  /** The first teaching period may never be used for this faculty member. */
+  blockFirstPeriod?: boolean;
+}
+
+/**
+ * Derived first-period ban (H21, §7.7): HODs, principals and class advisors
+ * never teach in the first teaching period of a day. The stored
+ * `blockFirstPeriod` flag is an explicit override; the derived rule always
+ * applies so manual entries that miss the flag are still caught.
+ */
+export function deriveBlockFirstPeriod(
+  faculty: Pick<Faculty, 'blockFirstPeriod' | 'isHod' | 'isPrincipal'>,
+): boolean {
+  if (faculty.blockFirstPeriod) return true;
+  if (faculty.isHod || faculty.isPrincipal) return true;
+  return false;
+}
+
+/** Faculty ids who advise at least one section (for the derived H21 ban). */
+export function advisorFacultyIdSet(sections: Pick<Section, 'classAdvisorFacultyId'>[]): Set<string> {
+  const ids = new Set<string>();
+  for (const s of sections) {
+    if (s.classAdvisorFacultyId) ids.add(s.classAdvisorFacultyId);
+  }
+  return ids;
+}
+
+/** Whether this faculty member is subject to the first-period ban (H21). */
+export function isFirstPeriodBanned(
+  faculty: Pick<Faculty, 'id' | 'blockFirstPeriod' | 'isHod' | 'isPrincipal'>,
+  advisorIds?: ReadonlySet<string>,
+): boolean {
+  if (deriveBlockFirstPeriod(faculty)) return true;
+  return advisorIds ? advisorIds.has(faculty.id) : false;
+}
+
+/** Phase 3: rank-band load limits per faculty rank (H19-H20). */
+export interface RankBand {
+  rank?: FacultyRank | null;
+  /** Minimum weekly periods for faculty in this rank band. */
+  minPeriodsPerWeek?: number | null;
+  /** Maximum weekly periods for faculty in this rank band. */
+  maxPeriodsPerWeek?: number | null;
+}
+
+
+/* ---------- Fixed inputs (allotment / CDC / electives) ---------- */
+
+/** Manual allotment binding a faculty member to hours of one section's subject. */
+export interface TeachingAllotment {
+  id: AllotmentId;
+  sectionId: SectionId;
+  subjectId: SubjectId;
+  facultyId: FacultyId;
+  /** Periods per week for this (section, subject) pair. */
+  weeklyHours: number;
+  /** The primary allotment is binding; alternates are only used when it is infeasible. */
+  isPrimary: boolean;
+  /** Imported rows default to locked (hard-fixed). */
+  locked: boolean;
+}
+
+/** A fixed CDC class: placed before generation and immovable afterwards. */
+export interface FixedSession {
+  id: FixedSessionId;
+  kind: 'CDC';
+  sectionId: SectionId;
+  subjectId: SubjectId;
+  facultyId: FacultyId;
+  roomId: RoomId | null;
+  dayIndex: number;
+  /** 0-based teaching index of the first period (period 1 = 0). Workbook imports store this canonical form; legacy 1-based values are still tolerated by the solver/validator heuristics. */
+  startPeriod: number;
+  durationPeriods: number;
+  batchIds?: string[];
+  note?: string;
+}
+
+export interface ElectiveOption {
+  id: ElectiveOptionId;
+  subjectId: SubjectId;
+  facultyId: FacultyId;
+  roomId: RoomId | null;
+  capacity: number;
+}
+
+/** A parallel elective: every option meets at the same slots for all member sections. */
+export interface ElectiveGroup {
+  id: ElectiveGroupId;
+  name: string;
+  departmentId: DepartmentId;
+  year: number;
+  semester: number;
+  sectionsEligible: SectionId[];
+  /** 0-based teaching positions where options meet (e.g. [0, 2, 4] = periods 1, 3, 5). */
+  slotPositions: number[];
+  options: ElectiveOption[];
 }
 
 export interface Room {
@@ -181,6 +330,18 @@ export interface HardConstraintPolicy {
   enforceRequirementCounts: boolean;
   enforceRoomCollision: boolean;
   enforceBreaks: boolean;
+  /** H18: enforce at least one free period between consecutive classes per faculty per day. */
+  enforceCadence?: boolean;
+  /** H21: enforce no first-period classes for advisors/HODs/principals. */
+  enforceFirstPeriodBans?: boolean;
+  /** H19-H20: enforce rank-based load bands. */
+  enforceRankBands?: boolean;
+  /** H22: enforce per-faculty daily load limits. */
+  enforceDailyLoadLimit?: boolean;
+  /** H02: allotment rows bind (section, subject) sessions to the allotted faculty/hours. */
+  enforceAllotment?: boolean;
+  /** H23: allocate final-year FREE_CLASS (self-study) entries into vacant rooms after the hard solve. */
+  allocateFinalYearFreeClasses?: boolean;
 }
 
 export interface SoftConstraintWeights {
@@ -218,6 +379,14 @@ export interface TimetableConfiguration {
   hardConstraints: HardConstraintPolicy;
   softWeights: SoftConstraintWeights;
   generationSettings: GenerationSettings;
+  /** Manual faculty-hour binding imported from the allotment workbook. */
+  teachingAllotments?: TeachingAllotment[];
+  /** Pre-placed CDC classes. */
+  fixedSessions?: FixedSession[];
+  /** Parallel elective groups. */
+  electiveGroups?: ElectiveGroup[];
+  /** Phase 3: rank-band load limits per faculty rank. */
+  rankBands?: RankBand[];
 }
 
 /* ---------- Timetable ---------- */
@@ -234,6 +403,18 @@ export interface TimetableEntry {
   durationPeriods: number;
   source: EntrySource;
   revision: number;
+  /** Lab batches attending this session (parallel/sequential labs). */
+  batchIds?: string[];
+  /** Second staff member present during a lab block. */
+  labInstructorId?: FacultyId | null;
+  kind?: SessionKind;
+  priorityTier?: PriorityTier;
+  /** CDC or a locked allotment: the editor must not move it. */
+  isFixed?: boolean;
+  electiveGroupId?: ElectiveGroupId | null;
+  electiveOptionId?: ElectiveOptionId | null;
+  /** Placed into a room another section's lab vacated (§C11). */
+  allocatedFromVacantRoom?: boolean;
 }
 
 export interface ConfigurationSnapshot {
@@ -242,6 +423,10 @@ export interface ConfigurationSnapshot {
   periodsPerDay: number;
   sectionIds: SectionId[];
   subjectRequirementCounts: Record<string, number>;
+  /** Phase 3: serialization-safe rank bands (re-derived from config on read). */
+  rankBands?: RankBand[];
+  /** Phase 3: ids of faculty members with first-period bans. */
+  firstPeriodBanFacultyIds?: FacultyId[];
 }
 
 export interface Conflict {
@@ -289,6 +474,16 @@ export interface GenerationMetadata {
   generatedAt: string;
   configurationFingerprint: string;
   metrics: GenerationMetrics;
+  runId?: string;
+  branchCount?: number;
+  sharedFacultyCount?: number;
+  crossBranchClashes?: number;
+  /** Fraction (0..1) of FREE_CLASS entries placed in a lab-vacated room (§7.9). */
+  vacantRoomUtilisation?: number;
+  /** Number of CDC fixed sessions pre-loaded into the solve. */
+  fixedSessionsApplied?: number;
+  /** Number of elective entries placed (options × days × slot positions). */
+  electiveSlotsPlaced?: number;
 }
 
 export type GenerationResultStatus =
@@ -314,11 +509,18 @@ export interface GenerationResult {
   diagnostics: GenerationDiagnostic[];
   metrics: GenerationMetrics | null;
   metadata: GenerationMetadata | null;
+  runId?: string;
+  branchCount?: number;
+  sharedFacultyCount?: number;
+  crossBranchClashes?: number;
 }
 
 export interface BaseTimetable {
   id: string;
   departmentId: DepartmentId;
+  /** Shared id when several branch timetables come from one institution-wide solve. */
+  runId?: RunId | null;
+  generationScope?: GenerationScope;
   /** Human-readable name shown in the department timetable library. */
   name?: string;
   /** Optional notes describing the timetable's purpose or audience. */
@@ -378,5 +580,7 @@ export interface InstitutionalMembership {
   role: InstitutionalRole;
   departmentId: string | null;
   facultyId: string | null;
+  /** STUDENT members are scoped to one section. */
+  sectionId?: string | null;
   institutionId: string;
 }

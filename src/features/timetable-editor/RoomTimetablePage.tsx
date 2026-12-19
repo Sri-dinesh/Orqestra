@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Building2, ArrowRight } from 'lucide-react';
-import { Badge, Button, Card, PageHeader } from '@/components/ui/primitives';
+import { Building2, DoorOpen } from 'lucide-react';
+import { Badge, Button, Card, PageHeader, Select } from '@/components/ui/primitives';
 import { selectTimetableForDepartment, useWorkspaceStore } from '@/state/stores/workspace-store';
 import { buildGridLayout, getDepartmentBreaks } from '@/domain/scheduler/grid-layout';
-import { TimetableGridHeader } from '@/components/ui/TimetableGridHeader';
+import {
+  SESSION_CARD_STYLES,
+  SESSION_TAG_STYLES,
+  TimetableGridShell,
+  TimetableLegend,
+  type SessionVisualKind,
+} from '@/components/ui/TimetableGrid';
 import { DepartmentNav } from '@/components/ui/DepartmentNav';
 import { DepartmentNotFound } from '@/components/ui/DepartmentNotFound';
 import { TimetableSegmentedTabs } from './components/TimetableSegmentedTabs';
-import { ExportDropdown } from './components/ExportDropdown';
 
 interface RoomCell {
   entryId: string;
@@ -17,8 +22,7 @@ interface RoomCell {
   subjectCode: string;
   subjectName: string;
   facultyName: string;
-  facultyCode?: string;
-  type: 'THEORY' | 'LAB';
+  visualKind: SessionVisualKind;
   durationPeriods: number;
   isStart: boolean;
 }
@@ -35,7 +39,7 @@ export function RoomTimetablePage() {
 
   const department = state.departments.find((d) => d.id === departmentId);
   const rooms = useMemo(
-    () => state.rooms.filter((r) => r.departmentId === departmentId),
+    () => state.rooms.filter((r) => !r.departmentId || r.departmentId === departmentId),
     [state.rooms, departmentId],
   );
   const sections = useMemo(
@@ -57,25 +61,41 @@ export function RoomTimetablePage() {
   const breaks = useWorkspaceStore((s) => s.breaks);
 
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [roomTypeFilter, setRoomTypeFilter] = useState<'ALL' | 'CLASSROOM' | 'LAB'>('ALL');
 
-  const activeRoomId = selectedRoomId ?? rooms[0]?.id ?? null;
-  const activeRoom = rooms.find((r) => r.id === activeRoomId);
+  const filteredRooms = useMemo(() => {
+    if (roomTypeFilter === 'ALL') return rooms;
+    return rooms.filter((r) =>
+      roomTypeFilter === 'LAB' ? r.type === 'LAB' : r.type !== 'LAB',
+    );
+  }, [rooms, roomTypeFilter]);
+
+  const activeRoomId =
+    (selectedRoomId && filteredRooms.some((r) => r.id === selectedRoomId)
+      ? selectedRoomId
+      : filteredRooms[0]?.id) ?? null;
+  const activeRoom = rooms.find((r) => r.id === activeRoomId) ?? null;
 
   const subjectById = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
   const sectionById = useMemo(() => new Map(sections.map((s) => [s.id, s])), [sections]);
   const facultyById = useMemo(() => new Map(faculty.map((f) => [f.id, f])), [faculty]);
 
-  // Build grid layout including break columns
+  const homeroomSections = useMemo(() => {
+    if (!activeRoom) return [];
+    return sections.filter(
+      (s) => s.roomNo && (s.roomNo === activeRoom.code || s.roomNo === activeRoom.name),
+    );
+  }, [sections, activeRoom]);
+
   const layout = useMemo(() => {
     if (!department) return null;
     return buildGridLayout(department.periodsPerDay, getDepartmentBreaks(breaks, department.id));
   }, [department, breaks]);
 
   /**
-   * Filter and map entries that belong to the active room.
-   * If entries have explicit `roomId === activeRoomId`, we match directly.
-   * If a section has `defaultRoomId` or room matches section's `roomNo`, we associate accordingly.
+   * Resolve all entries occupying `activeRoom`, indexed by `${dayIndex}:${gridIndex}`.
+   * - Direct `e.roomId === activeRoom.id` matches labs, electives, free-class, and explicit rooms.
+   * - Homeroom fallback: if `e.roomId` is unset on a non-lab, non-elective class, match via `section.roomNo`.
    */
   const roomSessionsBySlot = useMemo(() => {
     const map = new Map<string, RoomCell>();
@@ -83,27 +103,37 @@ export function RoomTimetablePage() {
 
     const roomEntries = timetable.entries.filter((e) => {
       if (e.roomId === activeRoom.id) return true;
-      // Also match if room code or name matches section roomNo
+      if (e.roomId) return false;
+      const sub = subjectById.get(e.subjectId);
+      if (e.kind === 'ELECTIVE' || sub?.type === 'LAB') return false;
       const sec = sectionById.get(e.sectionId);
-      if (!e.roomId && sec?.roomNo && (sec.roomNo === activeRoom.code || sec.roomNo === activeRoom.name)) {
-        return true;
-      }
-      return false;
+      return Boolean(
+        sec?.roomNo && (sec.roomNo === activeRoom.code || sec.roomNo === activeRoom.name),
+      );
     });
 
     for (const e of roomEntries) {
       const sub = subjectById.get(e.subjectId);
       const sec = sectionById.get(e.sectionId);
       const fac = facultyById.get(e.facultyId);
+      const visualKind: SessionVisualKind =
+        e.kind === 'FREE_CLASS'
+          ? 'FREE_CLASS'
+          : e.kind === 'ELECTIVE'
+            ? 'ELECTIVE'
+            : e.kind === 'CDC'
+              ? 'CDC'
+              : sub?.type === 'LAB' || e.durationPeriods >= 2
+                ? 'LAB'
+                : 'THEORY';
       const base: Omit<RoomCell, 'isStart'> = {
         entryId: e.id,
         sectionId: e.sectionId,
         sectionName: sec?.name ?? 'Section',
-        subjectCode: sub?.code ?? '?',
-        subjectName: sub?.name ?? 'Unknown Subject',
-        facultyName: fac?.name ?? 'Unknown Faculty',
-        facultyCode: fac?.facultyCode,
-        type: sub?.type === 'LAB' ? 'LAB' : 'THEORY',
+        subjectCode: e.kind === 'FREE_CLASS' ? 'FREE' : (sub?.code ?? '?'),
+        subjectName: e.kind === 'FREE_CLASS' ? 'Free / Self-Study' : (sub?.name ?? 'Unknown Subject'),
+        facultyName: e.kind === 'FREE_CLASS' ? 'Self-study' : (fac?.name ?? 'Unknown Faculty'),
+        visualKind,
         durationPeriods: e.durationPeriods,
       };
 
@@ -119,43 +149,30 @@ export function RoomTimetablePage() {
     return map;
   }, [timetable, activeRoom, subjectById, sectionById, facultyById]);
 
-  /**
-   * Room Utilization Analytics
-   */
   const utilizationStats = useMemo(() => {
-    if (!department || !activeRoom) return null;
-    const totalWeeklySlots = department.workingDays.length * department.periodsPerDay;
+    if (!department || !activeRoom || !layout) return null;
+    const teachingCols = layout.columns
+      .map((col, gridIndex) => ({ col, gridIndex }))
+      .filter(({ col }) => col.kind === 'teaching');
+    const totalWeeklySlots = department.workingDays.length * teachingCols.length;
 
     let occupiedCount = 0;
     const occupiedPerDay = department.workingDays.map(() => 0);
-    const continuousFreeWindows: { day: string; startPeriod: number; duration: number }[] = [];
 
-    department.workingDays.forEach((day, dIdx) => {
-      let currentStreak = 0;
-      let streakStart = 0;
-
-      for (let pIdx = 0; pIdx < department.periodsPerDay; pIdx++) {
-        const isOccupied = roomSessionsBySlot.has(`${dIdx}:${pIdx}`);
-        if (isOccupied) {
+    department.workingDays.forEach((_, dIdx) => {
+      for (const { gridIndex } of teachingCols) {
+        if (roomSessionsBySlot.has(`${dIdx}:${gridIndex}`)) {
           occupiedCount++;
           occupiedPerDay[dIdx]++;
-          if (currentStreak >= 2) {
-            continuousFreeWindows.push({ day, startPeriod: streakStart, duration: currentStreak });
-          }
-          currentStreak = 0;
-        } else {
-          if (currentStreak === 0) streakStart = pIdx;
-          currentStreak++;
         }
-      }
-      if (currentStreak >= 2) {
-        continuousFreeWindows.push({ day, startPeriod: streakStart, duration: currentStreak });
       }
     });
 
-    const occupancyRate = totalWeeklySlots > 0 ? Math.round((occupiedCount / totalWeeklySlots) * 100) : 0;
+    const occupancyRate =
+      totalWeeklySlots > 0 ? Math.round((occupiedCount / totalWeeklySlots) * 100) : 0;
     const peakDayIdx = occupiedPerDay.indexOf(Math.max(...occupiedPerDay));
-    const peakDay = department.workingDays[peakDayIdx] ?? 'None';
+    const peakDay =
+      occupiedCount > 0 ? (department.workingDays[peakDayIdx] ?? 'None') : 'None';
 
     return {
       totalWeeklySlots,
@@ -163,272 +180,175 @@ export function RoomTimetablePage() {
       vacantCount: totalWeeklySlots - occupiedCount,
       occupancyRate,
       peakDay,
-      continuousFreeWindows: continuousFreeWindows.slice(0, 5),
     };
-  }, [department, activeRoom, roomSessionsBySlot]);
+  }, [department, activeRoom, layout, roomSessionsBySlot]);
 
-  if (!department || !departmentId) {
-    return <DepartmentNotFound requestedId={departmentId} targetPage="timetable" />;
+  if (!department) {
+    return <DepartmentNotFound requestedId={departmentId} targetPage="room-timetable" />;
   }
-
-  const filteredRooms = rooms.filter(
-    (r) =>
-      r.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      r.name.toLowerCase().includes(searchTerm.toLowerCase()),
-  );
 
   return (
     <div className="space-y-6">
       <DepartmentNav />
-
-      {/* Top Header */}
       <PageHeader
-        eyebrow="Room & Laboratory Workstation"
-        title="Room Timetable & Utilization"
+        eyebrow="Facility schedule"
+        title={`Room timetable — ${department.code}`}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <TimetableSegmentedTabs departmentId={departmentId} activeView="room" />
-            <ExportDropdown onPrint={() => window.print()} />
+          <div className="flex flex-wrap items-center gap-2.5">
+            {utilizationStats && (
+              <Badge tone={utilizationStats.occupancyRate > 0 ? 'blue' : 'slate'}>
+                {utilizationStats.occupiedCount}/{utilizationStats.totalWeeklySlots} periods ({utilizationStats.occupancyRate}%)
+              </Badge>
+            )}
+            <TimetableSegmentedTabs departmentId={departmentId!} activeView="room" />
           </div>
         }
       />
 
-      {rooms.length === 0 ? (
+      {!timetable ? (
         <Card>
-          <div className="p-8 text-center space-y-4">
-            <Building2 className="w-12 h-12 mx-auto text-[#5b616b] opacity-60" />
-            <div>
-              <h3 className="text-base font-bold text-[#121417] dark:text-[#ececec]">
-                No Rooms or Laboratories Configured
-              </h3>
-              <p className="text-xs text-[#5b616b] dark:text-[#8c9199] max-w-md mx-auto mt-1">
-                Add lecture halls, smart classrooms, and specialized laboratories to track room occupancy and schedule conflicts.
-              </p>
-            </div>
-            <Link to={`/departments/${departmentId}/rooms`}>
-              <Button className="inline-flex items-center gap-1.5">
-                <span>Configure Rooms</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Button>
-            </Link>
-          </div>
+          <p className="text-sm text-[#5b616b]">No timetable generated yet.</p>
+          <Link to={`/departments/${departmentId}/generate`}>
+            <Button size="sm" className="mt-3">Go to generation →</Button>
+          </Link>
+        </Card>
+      ) : rooms.length === 0 ? (
+        <Card>
+          <p className="text-sm text-[#5b616b]">
+            No rooms or labs configured for {department.code}. Add rooms in Department Setup to view room schedules.
+          </p>
         </Card>
       ) : (
         <>
-          {/* Room Selector & Quick Stats Bar */}
-          <div className="grid gap-4 lg:grid-cols-4">
-            {/* Room Selector Card */}
-            <div className="lg:col-span-1 rounded-xl border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] p-4 space-y-3 shadow-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-[#5b616b] dark:text-[#8c9199]">
-                  Select Room ({rooms.length})
-                </span>
-                {activeRoom && (
-                  <Badge tone={activeRoom.type === 'LAB' ? 'blue' : 'slate'}>
-                    {activeRoom.type}
+          {/* Room Selector Toolbar (mirrors Faculty Timetable) */}
+          <div className="rounded-xl border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] p-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-xs font-medium text-[#5b616b] dark:text-[#8c9199]">
+                <DoorOpen className="w-4 h-4 text-[#3b6fe0] dark:text-[#7aa2f7]" />
+                <span className="font-semibold text-[#121417] dark:text-[#ececec]">Room:</span>
+                <Select
+                  value={activeRoomId ?? ''}
+                  onChange={(e) => setSelectedRoomId(e.target.value)}
+                  className="w-64 text-xs font-bold"
+                  aria-label="Select room"
+                >
+                  {filteredRooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.code} — {r.name} ({r.type === 'LAB' ? 'Lab' : 'Room'} · {r.capacity} seats)
+                    </option>
+                  ))}
+                </Select>
+              </label>
+
+              <div className="inline-flex items-center gap-1 rounded-md bg-[#eef0f2] dark:bg-[#111112] p-1">
+                {(['ALL', 'CLASSROOM', 'LAB'] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setRoomTypeFilter(t)}
+                    className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      roomTypeFilter === t
+                        ? 'bg-white dark:bg-[#18181a] text-ink shadow-xs'
+                        : 'text-[#5b616b] hover:text-ink'
+                    }`}
+                  >
+                    {t === 'ALL' ? 'All' : t === 'CLASSROOM' ? 'Classrooms' : 'Labs'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {activeRoom && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {homeroomSections.length > 0 && (
+                  <Badge tone="green">
+                    Homeroom: {homeroomSections.map((s) => s.name).join(', ')}
                   </Badge>
                 )}
-              </div>
-
-              <input
-                type="text"
-                placeholder="Search rooms..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#e1e4e8] dark:border-[#2a2a2d] bg-[#fafbfc] dark:bg-[#111112] text-[#121417] dark:text-[#ececec] focus:outline-none focus:ring-1 focus:ring-[#3b6fe0]"
-              />
-
-              <div className="space-y-1 max-h-56 overflow-y-auto [scrollbar-width:thin]">
-                {filteredRooms.map((room) => {
-                  const isSelected = room.id === activeRoomId;
-                  return (
-                    <button
-                      key={room.id}
-                      type="button"
-                      onClick={() => setSelectedRoomId(room.id)}
-                      className={`w-full flex items-center justify-between p-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#e8effc] dark:bg-[#18233a] text-[#3b6fe0] dark:text-[#7aa2f7] font-bold border border-blue-200/60 dark:border-blue-900/60'
-                          : 'text-[#121417] dark:text-[#ececec] hover:bg-[#f6f7f8] dark:hover:bg-[#232326]'
-                      }`}
-                    >
-                      <div className="truncate">
-                        <span className="font-mono block truncate">{room.code}</span>
-                        <span className="text-[11px] font-normal text-[#5b616b] dark:text-[#8c9199] truncate block">
-                          {room.name}
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-[#5b616b] shrink-0 ml-1">
-                        {room.capacity} seats
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Utilization Intelligence Metrics */}
-            <div className="lg:col-span-3 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-xl border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] p-4 flex flex-col justify-between shadow-xs">
-                <span className="text-xs font-semibold text-[#5b616b] dark:text-[#8c9199]">
-                  Weekly Utilization
-                </span>
-                <div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-2xl font-bold text-[#121417] dark:text-[#ececec]">
-                      {utilizationStats?.occupancyRate ?? 0}%
-                    </span>
-                    <span className="text-xs text-[#5b616b]">
-                      ({utilizationStats?.occupiedCount ?? 0}/{utilizationStats?.totalWeeklySlots ?? 0} periods)
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 rounded-full bg-[#eef0f2] dark:bg-[#232326] mt-2 overflow-hidden">
-                    <div
-                      className="h-full bg-[#3b6fe0] dark:bg-[#7aa2f7] rounded-full"
-                      style={{ width: `${utilizationStats?.occupancyRate ?? 0}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] p-4 flex flex-col justify-between shadow-xs">
-                <span className="text-xs font-semibold text-[#5b616b] dark:text-[#8c9199]">
-                  Available / Free Capacity
-                </span>
-                <div>
-                  <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                    {utilizationStats?.vacantCount ?? 0}
+                <Badge tone="slate">
+                  {activeRoom.type} · {activeRoom.capacity} seats
+                </Badge>
+                {utilizationStats && (
+                  <span className="text-[11px] text-[#5b616b]">
+                    {utilizationStats.vacantCount} free periods · Peak: <strong>{utilizationStats.peakDay}</strong>
                   </span>
-                  <span className="text-xs text-[#5b616b] ml-1.5">periods open this week</span>
-                  <p className="text-[11px] text-[#5b616b] mt-1">
-                    Peak load day: <strong>{utilizationStats?.peakDay}</strong>
-                  </p>
-                </div>
+                )}
               </div>
-
-              <div className="rounded-xl border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] p-4 flex flex-col justify-between shadow-xs">
-                <span className="text-xs font-semibold text-[#5b616b] dark:text-[#8c9199]">
-                  Continuous Free Windows
-                </span>
-                <div className="space-y-1">
-                  {utilizationStats && utilizationStats.continuousFreeWindows.length > 0 ? (
-                    utilizationStats.continuousFreeWindows.slice(0, 2).map((w, i) => (
-                      <div key={i} className="text-[11px] text-[#121417] dark:text-[#ececec] flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span>
-                          {w.day.slice(0, 3)}: Periods {w.startPeriod + 1}–{w.startPeriod + w.duration} ({w.duration}h)
-                        </span>
-                      </div>
-                    ))
-                  ) : (
-                    <span className="text-xs text-[#5b616b]">Fully scheduled across days</span>
-                  )}
-                </div>
-              </div>
-            </div>
+            )}
           </div>
 
           {/* Weekly Schedule Grid */}
           {layout && activeRoom && (
-            <div className="rounded-xl border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] p-4 shadow-xs space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e1e4e8] dark:border-[#2a2a2d] pb-3">
-                <div className="flex items-center gap-2">
-                  <Building2 className="w-4 h-4 text-[#3b6fe0] dark:text-[#7aa2f7]" />
-                  <h3 className="text-sm font-bold text-[#121417] dark:text-[#ececec]">
-                    Weekly Schedule — {activeRoom.name} ({activeRoom.code})
-                  </h3>
-                </div>
-                <span className="text-xs text-[#5b616b] dark:text-[#8c9199]">
-                  Capacity: {activeRoom.capacity} seats · Type: {activeRoom.type}
+            <Card
+              title={`${activeRoom.code} — ${activeRoom.name}`}
+              actions={
+                <span className="flex items-center gap-1.5 text-xs text-[#5b616b]">
+                  <Building2 className="w-3.5 h-3.5" />
+                  {activeRoom.type} · {activeRoom.capacity} seats
                 </span>
-              </div>
-
-              <div className="overflow-x-auto [scrollbar-width:thin]">
-                <table className="w-full border-collapse text-xs">
-                  <thead>
-                    <TimetableGridHeader
-                      columns={layout.columns}
-                      periodTimings={department.periodTimings}
-                      breaks={breaks}
-                    />
-                  </thead>
-                  <tbody>
-                    {department.workingDays.map((day, dayIndex) => (
-                      <tr key={day} className="border-t border-[#e1e4e8] dark:border-[#2a2a2d]">
-                        <th
-                          scope="row"
-                          className="w-24 px-3 py-3 text-left font-bold text-[#121417] dark:text-[#ececec] bg-[#f8f9fa] dark:bg-[#141416]"
-                        >
-                          {day}
-                        </th>
-
-                        {layout.columns.map((col, colIdx) => {
-                          if (col.kind === 'break') {
-                            return (
-                              <td
-                                key={colIdx}
-                                className="bg-[#fdf6e9] dark:bg-[#251f15] p-2 text-center text-[10px] font-semibold text-[#92690e] dark:text-[#d4a742] align-middle border-x border-[#f0dfb8] dark:border-[#3d3322]"
+              }
+            >
+              <TimetableGridShell
+                workingDays={department.workingDays}
+                columns={layout.columns}
+                periodTimings={department.periodTimings}
+                breaks={breaks}
+                renderTeachingCell={(dayIndex, _col, colIdx) => {
+                  const cell = roomSessionsBySlot.get(`${dayIndex}:${colIdx}`);
+                  if (!cell) {
+                    return (
+                      <td
+                        key={colIdx}
+                        className="rounded-lg p-1 align-middle text-center"
+                        style={SESSION_CARD_STYLES.EMPTY}
+                      >
+                        <span className="flex min-h-[54px] items-center justify-center text-[10px] text-[#94a3b8]">
+                          Vacant
+                        </span>
+                      </td>
+                    );
+                  }
+                  const tag = SESSION_TAG_STYLES[cell.visualKind];
+                  return (
+                    <td
+                      key={colIdx}
+                      className="rounded-lg p-0 align-top"
+                      style={SESSION_CARD_STYLES[cell.visualKind]}
+                      title={`${cell.sectionName} · ${cell.subjectName} — ${cell.facultyName}`}
+                    >
+                      {cell.isStart ? (
+                        <div className="flex min-h-[60px] flex-col justify-between px-2 py-1.5">
+                          <div>
+                            <span className="block truncate text-[11.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">
+                              {cell.subjectCode}
+                            </span>
+                            <span className="mt-0.5 block truncate text-[10px] text-[#475569]">
+                              {cell.sectionName} · {cell.facultyName}
+                            </span>
+                          </div>
+                          {tag && (
+                            <div className="mt-1">
+                              <span
+                                className="inline-block rounded px-1.5 py-0.5 text-[9px] font-semibold"
+                                style={tag.style}
                               >
-                                {col.name}
-                              </td>
-                            );
-                          }
-
-                          const slotKey = `${dayIndex}:${col.teachingIndex}`;
-                          const cell = roomSessionsBySlot.get(slotKey);
-
-                          if (cell) {
-                            return (
-                              <td
-                                key={colIdx}
-                                className={`p-2 align-top border border-[#e1e4e8] dark:border-[#2a2a2d] transition-all ${
-                                  cell.type === 'LAB'
-                                    ? 'bg-[#f3f0fc] dark:bg-[#201934] border-purple-200 dark:border-purple-900/60'
-                                    : 'bg-[#edf3fe] dark:bg-[#172238] border-blue-200 dark:border-blue-900/60'
-                                }`}
-                              >
-                                <div className="space-y-0.5">
-                                  <div className="flex items-center justify-between gap-1">
-                                    <span className="font-bold text-[#121417] dark:text-[#ececec]">
-                                      {cell.subjectCode}
-                                    </span>
-                                    <span
-                                      className={`text-[9px] font-bold px-1 rounded ${
-                                        cell.type === 'LAB'
-                                          ? 'bg-purple-200 text-purple-800 dark:bg-purple-900 dark:text-purple-200'
-                                          : 'bg-blue-200 text-blue-800 dark:bg-blue-900 dark:text-blue-200'
-                                      }`}
-                                    >
-                                      {cell.sectionName}
-                                    </span>
-                                  </div>
-                                  <span className="block text-[11px] text-[#5b616b] dark:text-[#a1a1a6] truncate">
-                                    {cell.facultyName}
-                                  </span>
-                                </div>
-                              </td>
-                            );
-                          }
-
-                          // Empty / Vacant slot
-                          return (
-                            <td
-                              key={colIdx}
-                              className="p-2 align-middle text-center border border-[#e1e4e8]/60 dark:border-[#2a2a2d]/60 bg-white dark:bg-[#18181a] hover:bg-emerald-50/30 transition-colors"
-                            >
-                              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-600/80 dark:text-emerald-400/80 font-medium">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
-                                Vacant
+                                {cell.visualKind === 'LAB' ? `LAB · ${cell.durationPeriods}p` : tag.label}
                               </span>
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex min-h-[60px] flex-col justify-center px-2 py-1.5 text-[10px] text-[#7c3aed]/80">
+                          <span className="truncate font-medium">↳ {cell.subjectCode}</span>
+                          <span className="text-[9px] text-[#94a3b8]">cont.</span>
+                        </div>
+                      )}
+                    </td>
+                  );
+                }}
+              />
+              <TimetableLegend />
+            </Card>
           )}
         </>
       )}

@@ -1,7 +1,9 @@
 import type { PersistedWorkspacePayload } from './workspace-document';
 import type { AcademicTerm, CloneTermOptions } from './term-manager';
 import type { GenerationMetrics, InstitutionalMembership, Timetable } from '@/domain/models';
-import { getAuthToken, authClient } from '@/auth/client';
+import { fetchWithAuth } from '@/auth/request';
+
+export { getAuthHeaders } from '@/auth/request';
 
 export interface CloudWorkspaceResponse {
   workspace: PersistedWorkspacePayload;
@@ -10,29 +12,25 @@ export interface CloudWorkspaceResponse {
   membership?: InstitutionalMembership;
 }
 
-/**
- * Helper to retrieve Authorization header for requests from the browser to Next.js API.
- */
-export async function getAuthHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
+let workspaceWriteQueue: Promise<void> = Promise.resolve();
 
-  try {
-    let token = await getAuthToken().catch(() => null);
-    if (!token) {
-      const sessionResult = await authClient.getSession().catch(() => null);
-      token = sessionResult?.data?.session?.token ?? null;
-    }
-
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-  } catch (error) {
-    console.warn('Could not retrieve auth token for cloud request:', error);
+async function saveCloudWorkspaceNow(
+  payload: PersistedWorkspacePayload,
+  termId: string,
+  allowEmptyWorkspace: boolean,
+): Promise<{ ok: boolean; syncedAt?: string; error?: string }> {
+  const res = await fetchWithAuth('/api/workspace', {
+    method: 'PUT',
+    body: JSON.stringify({ termId, payload, allowEmptyWorkspace }),
+  });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    const details = Array.isArray(errData.details) && errData.details.length > 0
+      ? ` Missing section references: ${errData.details.join(', ')}.`
+      : '';
+    return { ok: false, error: `${errData.error || res.statusText}${details}` };
   }
-
-  return headers;
+  return res.json();
 }
 
 /**
@@ -43,13 +41,8 @@ export async function fetchCloudWorkspace(
 ): Promise<CloudWorkspaceResponse | null> {
   try {
     const url = termId ? `/api/workspace?termId=${encodeURIComponent(termId)}` : '/api/workspace';
-    const headers = await getAuthHeaders();
-
-    const res = await fetch(url, {
+    const res = await fetchWithAuth(url, {
       method: 'GET',
-      headers,
-      credentials: 'include',
-      cache: 'no-store',
     });
 
     if (!res.ok) {
@@ -73,28 +66,25 @@ export async function fetchCloudWorkspace(
 export async function saveCloudWorkspace(
   payload: PersistedWorkspacePayload,
   termId = 'default',
+  allowEmptyWorkspace = false,
 ): Promise<{ ok: boolean; syncedAt?: string; error?: string }> {
-  try {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/workspace', {
-      method: 'PUT',
-      headers,
-      credentials: 'include',
-      body: JSON.stringify({ termId, payload }),
+  let resolveResult: (result: { ok: boolean; syncedAt?: string; error?: string }) => void = () => {};
+  const result = new Promise<{ ok: boolean; syncedAt?: string; error?: string }>((resolve) => {
+    resolveResult = resolve;
+  });
+  workspaceWriteQueue = workspaceWriteQueue
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        resolveResult(await saveCloudWorkspaceNow(payload, termId, allowEmptyWorkspace));
+      } catch (error) {
+        resolveResult({
+          ok: false,
+          error: error instanceof Error ? error.message : 'Network error during cloud sync',
+        });
+      }
     });
-
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      return { ok: false, error: errData.error || res.statusText };
-    }
-
-    return await res.json();
-  } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : 'Network error during cloud sync',
-    };
-  }
+  return result;
 }
 
 /**
@@ -106,11 +96,8 @@ export async function saveTimetableToCloud(
   auditMetrics?: GenerationMetrics | null,
 ): Promise<{ ok: boolean; timetable?: any; error?: string }> {
   try {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/timetables', {
+    const res = await fetchWithAuth('/api/timetables', {
       method: 'POST',
-      headers,
-      credentials: 'include',
       body: JSON.stringify({ timetable, termId, auditMetrics }),
     });
 
@@ -138,11 +125,8 @@ export async function publishTimetableToCloud(
   termId?: string,
 ): Promise<{ ok: boolean; publicSlug?: string; shareUrl?: string; error?: string }> {
   try {
-    const headers = await getAuthHeaders();
-    const res = await fetch(`/api/timetables/${encodeURIComponent(timetableId)}/publish`, {
+    const res = await fetchWithAuth(`/api/timetables/${encodeURIComponent(timetableId)}/publish`, {
       method: 'POST',
-      headers,
-      credentials: 'include',
       body: JSON.stringify({ publish, timetable, termId }),
     });
 
@@ -170,11 +154,8 @@ export async function createCloudTerm(
   cloneOptions?: CloneTermOptions,
 ): Promise<{ ok: boolean; term?: AcademicTerm; error?: string }> {
   try {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/terms', {
+    const res = await fetchWithAuth('/api/terms', {
       method: 'POST',
-      headers,
-      credentials: 'include',
       body: JSON.stringify({ name, academicYear, cloneFromTermId, cloneOptions }),
     });
 
@@ -200,11 +181,8 @@ export async function deleteCloudTerm(
   termId: string,
 ): Promise<{ ok: boolean; error?: string }> {
   try {
-    const headers = await getAuthHeaders();
-    const res = await fetch(`/api/terms/${encodeURIComponent(termId)}`, {
+    const res = await fetchWithAuth(`/api/terms/${encodeURIComponent(termId)}`, {
       method: 'DELETE',
-      headers,
-      credentials: 'include',
     });
 
     if (!res.ok) {
@@ -228,11 +206,8 @@ export async function setActiveCloudTerm(
   termId: string,
 ): Promise<{ ok: boolean; error?: string }> {
   try {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/terms', {
+    const res = await fetchWithAuth('/api/terms', {
       method: 'PUT',
-      headers,
-      credentials: 'include',
       body: JSON.stringify({ termId }),
     });
 

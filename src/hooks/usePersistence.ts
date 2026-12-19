@@ -1,8 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useWorkspaceStore } from '@/state/stores/workspace-store';
 import { StorageService } from '@/storage';
 import type { PersistedWorkspace, PersistedWorkspacePayload } from '@/storage/workspace-document';
-import type { LoadOutcome } from '@/storage';
 import { LocalStorageAdapter } from '@/storage/adapters/local-storage-adapter';
 import { fetchCloudWorkspace, saveCloudWorkspace } from '@/storage/cloud-sync';
 import { getActiveTermId, syncTermsFromCloud } from '@/storage/term-manager';
@@ -38,23 +37,27 @@ export function getStorageService(namespace = activeStorageNamespace): StorageSe
  * Fast local-storage load on mount, background authoritative sync from Neon Postgres,
  * debounced cloud persistence, and automatic local-to-cloud migration.
  */
-export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
-  const outcomeRef = useRef<LoadOutcome | null>(null);
+export function usePersistence(namespace = 'anonymous'): boolean {
   const state = useWorkspaceStore();
-  const firstRun = useRef(true);
+  const [isWorkspaceReady, setIsWorkspaceReady] = useState(namespace === 'anonymous');
+  const bootstrappedNamespaceRef = useRef<string | null>(null);
+  const cloudHydratedRef = useRef(namespace === 'anonymous');
+  const workspaceBootstrapCompleteRef = useRef(namespace === 'anonymous');
   const inFlightRef = useRef(false);
   const pendingPayloadRef = useRef<{ payload: PersistedWorkspacePayload; termId: string } | null>(null);
 
   activeStorageNamespace = namespace;
 
   useEffect(() => {
-    if (!firstRun.current) return;
-    firstRun.current = false;
+    if (bootstrappedNamespaceRef.current === namespace) return;
+    bootstrappedNamespaceRef.current = namespace;
+    setIsWorkspaceReady(namespace === 'anonymous');
+    cloudHydratedRef.current = namespace === 'anonymous';
+    workspaceBootstrapCompleteRef.current = namespace === 'anonymous';
 
     // 1. Instant local-storage cache hydration
     const service = getStorageService(namespace);
     const outcome = service.load();
-    outcomeRef.current = outcome;
 
     if (outcome.workspace) {
       useWorkspaceStore.getState().replaceAll({
@@ -65,6 +68,9 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
         timetables: outcome.workspace.payload.timetables,
         rooms: outcome.workspace.payload.rooms,
         breaks: outcome.workspace.payload.breaks,
+        teachingAllotments: outcome.workspace.payload.teachingAllotments,
+        fixedSessions: outcome.workspace.payload.fixedSessions,
+        electiveGroups: outcome.workspace.payload.electiveGroups,
         activeDepartmentId: outcome.workspace.payload.activeDepartmentId,
         activeTimetableId: outcome.workspace.payload.activeTimetableId,
         generationSettingsOverrides: outcome.workspace.payload.generationSettingsOverrides,
@@ -79,6 +85,9 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
         timetables: [],
         rooms: [],
         breaks: [],
+        teachingAllotments: [],
+        fixedSessions: [],
+        electiveGroups: [],
         activeDepartmentId: null,
         activeTimetableId: null,
       });
@@ -87,8 +96,14 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
     // 2. Authoritative background sync from Neon Postgres (when authenticated)
     if (namespace !== 'anonymous') {
       const activeTermId = getActiveTermId();
-      fetchCloudWorkspace(activeTermId).then((cloudData) => {
-        if (!cloudData) return;
+      fetchCloudWorkspaceWithRetry(activeTermId).then((cloudData) => {
+        if (!cloudData) {
+          // Keep local edits available if cloud auth/network is unavailable, but
+          // do not send them to Neon until an authoritative workspace was read.
+          workspaceBootstrapCompleteRef.current = true;
+          setIsWorkspaceReady(true);
+          return;
+        }
 
         // Keep local term manager in sync with cloud terms
         syncTermsFromCloud(cloudData.terms, cloudData.activeTermId);
@@ -136,6 +151,9 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
                 timetables: localCurrentState.timetables,
                 rooms: localCurrentState.rooms,
                 breaks: localCurrentState.breaks,
+                teachingAllotments: localCurrentState.teachingAllotments,
+                fixedSessions: localCurrentState.fixedSessions,
+                electiveGroups: localCurrentState.electiveGroups,
                 activeDepartmentId: localCurrentState.activeDepartmentId,
                 activeTimetableId: localCurrentState.activeTimetableId,
                 generationSettingsOverrides: localCurrentState.generationSettingsOverrides,
@@ -143,11 +161,15 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
               },
               cloudData.activeTermId,
             ).then((res) => {
+              cloudHydratedRef.current = true;
               useWorkspaceStore.getState().setPersistenceStatus(res.ok ? 'SAVED' : 'ERROR');
             });
+          } else {
+            cloudHydratedRef.current = true;
           }
         } else if (hasCloudData) {
           // Cloud has authoritative data: update store and mirror to local cache
+          cloudHydratedRef.current = true;
           useWorkspaceStore.getState().replaceAll({
             departments: cloudData.workspace.departments,
             sections: cloudData.workspace.sections,
@@ -156,6 +178,9 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
             timetables: cloudData.workspace.timetables,
             rooms: cloudData.workspace.rooms,
             breaks: cloudData.workspace.breaks,
+            teachingAllotments: cloudData.workspace.teachingAllotments,
+            fixedSessions: cloudData.workspace.fixedSessions,
+            electiveGroups: cloudData.workspace.electiveGroups,
             activeDepartmentId: cloudData.workspace.activeDepartmentId,
             activeTimetableId: cloudData.workspace.activeTimetableId,
             generationSettingsOverrides: cloudData.workspace.generationSettingsOverrides,
@@ -171,25 +196,28 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
             useWorkspaceStore.getState().setPersistenceStatus('SAVING');
             saveCloudWorkspace(outcome.workspace.payload, cloudData.activeTermId).then(
               (res) => {
+                cloudHydratedRef.current = true;
                 useWorkspaceStore
                   .getState()
                   .setPersistenceStatus(res.ok ? 'SAVED' : 'ERROR');
               },
             );
           } else {
+            cloudHydratedRef.current = true;
             useWorkspaceStore.getState().setPersistenceStatus('SAVED');
           }
         } else {
+          cloudHydratedRef.current = true;
           useWorkspaceStore.getState().setPersistenceStatus('SAVED');
         }
+        workspaceBootstrapCompleteRef.current = true;
+        setIsWorkspaceReady(true);
       });
     }
   }, [namespace]);
 
   // Immediate real-time persistence on store updates
   useEffect(() => {
-    if (firstRun.current) return;
-
     const payload: PersistedWorkspacePayload = {
       departments: state.departments,
       sections: state.sections,
@@ -198,6 +226,9 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
       timetables: state.timetables,
       rooms: state.rooms,
       breaks: state.breaks,
+      teachingAllotments: state.teachingAllotments,
+      fixedSessions: state.fixedSessions,
+      electiveGroups: state.electiveGroups,
       activeDepartmentId: state.activeDepartmentId,
       activeTimetableId: state.activeTimetableId,
       generationSettingsOverrides: state.generationSettingsOverrides,
@@ -206,10 +237,12 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
 
     // A. Write to local storage cache immediately (synchronous, 0ms)
     const service = getStorageService(namespace);
-    try {
-      service.save(payload, (getStoredCreatedAt() as string | null) ?? undefined);
-    } catch (e) {
-      console.warn('Local storage cache save failed:', e);
+    if (namespace === 'anonymous' || workspaceBootstrapCompleteRef.current) {
+      try {
+        service.save(payload, (getStoredCreatedAt() as string | null) ?? undefined);
+      } catch (e) {
+        console.warn('Local storage cache save failed:', e);
+      }
     }
 
     // B. Write to Neon Postgres if authenticated (and role is not read-only faculty)
@@ -219,16 +252,23 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
       return;
     }
 
+    // Do not let the pre-hydration empty/local cache overwrite the cloud while
+    // the authoritative workspace request is still in flight.
+    if (!cloudHydratedRef.current) return;
+
     const activeTermId = getActiveTermId();
 
     const dispatchSave = async (data: PersistedWorkspacePayload, termId: string) => {
       inFlightRef.current = true;
       useWorkspaceStore.getState().setPersistenceStatus('SAVING');
+      let saveSucceeded = false;
 
       try {
         const res = await saveCloudWorkspace(data, termId);
         if (!res.ok) {
           console.warn('Cloud sync error:', res.error);
+        } else {
+          saveSucceeded = true;
         }
       } catch (err) {
         console.warn('Cloud sync network error:', err);
@@ -239,7 +279,7 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
           pendingPayloadRef.current = null;
           void dispatchSave(next.payload, next.termId);
         } else {
-          useWorkspaceStore.getState().setPersistenceStatus('SAVED');
+          useWorkspaceStore.getState().setPersistenceStatus(saveSucceeded ? 'SAVED' : 'ERROR');
         }
       }
     };
@@ -260,6 +300,9 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
     state.timetables,
     state.rooms,
     state.breaks,
+    state.teachingAllotments,
+    state.fixedSessions,
+    state.electiveGroups,
     state.activeDepartmentId,
     state.activeTimetableId,
     state.generationSettingsOverrides,
@@ -288,7 +331,18 @@ export function usePersistence(namespace = 'anonymous'): LoadOutcome | null {
     };
   }, []);
 
-  return outcomeRef.current;
+  return isWorkspaceReady;
+}
+
+async function fetchCloudWorkspaceWithRetry(termId: string) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const workspace = await fetchCloudWorkspace(termId);
+    if (workspace) return workspace;
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 400 : 1_000));
+    }
+  }
+  return null;
 }
 
 function getStoredCreatedAt(): string | null {
@@ -304,7 +358,9 @@ function getStoredCreatedAt(): string | null {
  * Immediately persist the current workspace to Local Storage and Neon Postgres,
  * bypassing debounce.
  */
-export async function flushPersistence(): Promise<{ ok: boolean }> {
+export async function flushPersistence(
+  options: { allowEmptyWorkspace?: boolean } = {},
+): Promise<{ ok: boolean; error?: string }> {
   const state = useWorkspaceStore.getState();
   const service = getStorageService();
 
@@ -316,6 +372,9 @@ export async function flushPersistence(): Promise<{ ok: boolean }> {
     timetables: state.timetables,
     rooms: state.rooms,
     breaks: state.breaks,
+    teachingAllotments: state.teachingAllotments,
+    fixedSessions: state.fixedSessions,
+    electiveGroups: state.electiveGroups,
     activeDepartmentId: state.activeDepartmentId,
     activeTimetableId: state.activeTimetableId,
     generationSettingsOverrides: state.generationSettingsOverrides,
@@ -324,18 +383,23 @@ export async function flushPersistence(): Promise<{ ok: boolean }> {
 
   try {
     service.save(payload, (getStoredCreatedAt() as string | null) ?? undefined);
-    state.setPersistenceStatus('SAVED');
   } catch {
     state.setPersistenceStatus('ERROR');
+    return { ok: false, error: 'Could not write the workspace to local storage.' };
   }
 
   if (activeStorageNamespace !== 'anonymous') {
     const activeTermId = getActiveTermId();
     state.setPersistenceStatus('SAVING');
-    const res = await saveCloudWorkspace(payload, activeTermId);
-    state.setPersistenceStatus(res.ok ? 'SAVED' : 'OFFLINE');
+    const res = await saveCloudWorkspace(
+      payload,
+      activeTermId,
+      options.allowEmptyWorkspace === true,
+    );
+    state.setPersistenceStatus(res.ok ? 'SAVED' : 'ERROR');
     return res;
   }
+  state.setPersistenceStatus('SAVED');
   return { ok: true };
 }
 

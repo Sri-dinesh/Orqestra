@@ -37,7 +37,7 @@ export interface SubjectCoverageInsight {
   subjectId: string;
   code: string;
   name: string;
-  type: 'THEORY' | 'LAB';
+  type: 'THEORY' | 'LAB' | 'ELECTIVE';
   scheduledPeriods: number;
   sessionsCount: number;
 }

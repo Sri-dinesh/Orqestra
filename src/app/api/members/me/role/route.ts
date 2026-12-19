@@ -19,13 +19,14 @@ export async function PATCH(request: Request): Promise<Response> {
       role?: InstitutionRole;
       departmentId?: string | null;
       facultyId?: string | null;
+      sectionId?: string | null;
     }>(request, 256 * 1024);
 
-    const { role, departmentId = null, facultyId = null } = body;
+    const { role, departmentId = null, facultyId = null, sectionId = null } = body;
 
-    if (!role || !['ADMIN', 'HOD', 'FACULTY'].includes(role)) {
+    if (!role || !['ADMIN', 'HOD', 'PRINCIPAL', 'FACULTY', 'STUDENT'].includes(role)) {
       return Response.json(
-        { error: 'Valid role is required (ADMIN, HOD, or FACULTY).' },
+        { error: 'Valid role is required (ADMIN, HOD, PRINCIPAL, FACULTY, or STUDENT).' },
         { status: 400 },
       );
     }
@@ -33,6 +34,13 @@ export async function PATCH(request: Request): Promise<Response> {
     if (role === 'HOD' && !departmentId) {
       return Response.json(
         { error: 'A Department must be selected when operating as Head of Department (HOD).' },
+        { status: 400 },
+      );
+    }
+
+    if (role === 'STUDENT' && !sectionId) {
+      return Response.json(
+        { error: 'A Section must be selected when operating as a Student.' },
         { status: 400 },
       );
     }
@@ -62,6 +70,7 @@ export async function PATCH(request: Request): Promise<Response> {
         role,
         departmentId: departmentId || null,
         facultyId: facultyId || null,
+        sectionId: sectionId || null,
         status: 'ACTIVE',
         createdAt: now,
         updatedAt: now,
@@ -72,6 +81,7 @@ export async function PATCH(request: Request): Promise<Response> {
           role,
           departmentId: departmentId || null,
           facultyId: facultyId || null,
+          sectionId: sectionId || null,
           status: 'ACTIVE',
           updatedAt: now,
         },
@@ -85,6 +95,7 @@ export async function PATCH(request: Request): Promise<Response> {
           role: updated.role,
           departmentId: updated.departmentId,
           facultyId: updated.facultyId,
+          sectionId: updated.sectionId ?? null,
           institutionId: updated.institutionId,
         },
         message: `Active operational role adjusted to ${updated.role}.`,

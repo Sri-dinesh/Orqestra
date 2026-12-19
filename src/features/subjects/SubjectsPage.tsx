@@ -16,6 +16,7 @@ interface SubjectFormState {
   courseCode: string;
   type: SubjectType;
   sessions: number;
+  duration: number;
   eligibleSections: string[];
   eligibleFaculty: string[];
 }
@@ -27,6 +28,7 @@ function subjectFormFrom(s: Subject): SubjectFormState {
     courseCode: s.courseCode ?? '',
     type: s.type,
     sessions: s.sessionsPerWeek,
+    duration: s.durationPeriods,
     eligibleSections: [...s.eligibleSectionIds],
     eligibleFaculty: [...s.eligibleFacultyIds],
   };
@@ -93,6 +95,7 @@ export function SubjectsPage() {
   const [name, setName] = useState('');
   const [type, setType] = useState<SubjectType>('THEORY');
   const [sessions, setSessions] = useState(3);
+  const [labDuration, setLabDuration] = useState(2);
   const [eligibleSections, setEligibleSections] = useState<string[]>([]);
   const [eligibleFaculty, setEligibleFaculty] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -122,7 +125,7 @@ export function SubjectsPage() {
         courseCode: item.courseCode ?? undefined,
         type: item.type,
         sessionsPerWeek: item.sessionsPerWeek,
-        durationPeriods: item.type === 'LAB' ? 2 : 1,
+        durationPeriods: item.durationPeriods ?? (item.type === 'LAB' ? 2 : 1),
         eligibleSectionIds: sections.map((s) => s.id),
         eligibleFacultyIds: [],
       });
@@ -173,7 +176,8 @@ export function SubjectsPage() {
                 name,
                 type,
                 sessionsPerWeek: Math.max(1, sessions),
-                durationPeriods: type === 'LAB' ? 2 : 1,
+                durationPeriods: type === 'LAB' ? labDuration : 1,
+                isElective: type === 'ELECTIVE',
                 eligibleFacultyIds: eligibleFaculty,
                 eligibleSectionIds: eligibleSections,
               });
@@ -186,15 +190,24 @@ export function SubjectsPage() {
           >
             <Field label="Code"><Input value={code} onChange={(e) => setCode(e.target.value)} required aria-label="Subject code" /></Field>
             <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} required aria-label="Subject name" /></Field>
-            <Field label="Type" hint="Lab = 2 consecutive periods; theory = 1 period.">
+            <Field label="Type" hint="Theory = 1 period; labs run 2 or 3 periods.">
               <Select value={type} onChange={(e) => setType(e.target.value as SubjectType)} aria-label="Subject type">
                 <option value="THEORY">Theory</option>
                 <option value="LAB">Laboratory</option>
+                <option value="ELECTIVE">Elective</option>
               </Select>
             </Field>
             <Field label="Sessions per week">
               <Input type="number" min={1} max={12} value={sessions} onChange={(e) => setSessions(Number(e.target.value))} aria-label="Sessions per week" />
             </Field>
+            {type === 'LAB' && (
+              <Field label="Lab block length" hint="Consecutive periods">
+                <Select value={String(labDuration)} onChange={(e) => setLabDuration(Number(e.target.value))} aria-label="Lab block length">
+                  <option value="2">2 periods</option>
+                  <option value="3">3 periods</option>
+                </Select>
+              </Field>
+            )}
             <Field label="Applicable sections">
               <CheckboxChips
                 options={sections.map((s) => ({ id: s.id, label: s.name }))}
@@ -310,7 +323,8 @@ export function SubjectsPage() {
               courseCode: editForm.courseCode.trim() ? editForm.courseCode.trim() : undefined,
               type: editForm.type,
               sessionsPerWeek: Math.max(1, editForm.sessions),
-              durationPeriods: editForm.type === 'LAB' ? 2 : 1,
+              durationPeriods: editForm.type === 'LAB' ? editForm.duration : 1,
+              isElective: editForm.type === 'ELECTIVE',
               eligibleFacultyIds: editForm.eligibleFaculty,
               eligibleSectionIds: editForm.eligibleSections,
             });
@@ -323,12 +337,25 @@ export function SubjectsPage() {
             <Field label="Code"><Input value={editForm.code} onChange={(e) => setEditForm({ ...editForm, code: e.target.value })} required aria-label="Edit subject code" /></Field>
             <Field label="Name"><Input value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} required aria-label="Edit subject name" /></Field>
             <Field label="Course code" hint="Official exports (e.g. A8519)"><Input value={editForm.courseCode} onChange={(e) => setEditForm({ ...editForm, courseCode: e.target.value })} placeholder="A8519" aria-label="Edit course code" /></Field>
-            <Field label="Type" hint="Changing type also updates session length (lab = 2 periods).">
+            <Field label="Type" hint="Theory = 1 period; labs run 2 or 3 periods.">
               <Select value={editForm.type} onChange={(e) => setEditForm({ ...editForm, type: e.target.value as SubjectType })} aria-label="Edit subject type">
                 <option value="THEORY">Theory</option>
                 <option value="LAB">Laboratory</option>
+                <option value="ELECTIVE">Elective</option>
               </Select>
             </Field>
+            {editForm.type === 'LAB' && (
+              <Field label="Lab block length" hint="Consecutive periods">
+                <Select
+                  value={String(editForm.duration)}
+                  onChange={(e) => setEditForm({ ...editForm, duration: Number(e.target.value) })}
+                  aria-label="Edit lab block length"
+                >
+                  <option value="2">2 periods</option>
+                  <option value="3">3 periods</option>
+                </Select>
+              </Field>
+            )}
             <Field label="Sessions per week">
               <Input type="number" min={1} max={12} value={editForm.sessions} onChange={(e) => setEditForm({ ...editForm, sessions: Number(e.target.value) })} aria-label="Edit sessions per week" />
             </Field>

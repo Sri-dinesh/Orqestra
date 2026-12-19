@@ -1,11 +1,12 @@
-import { getAuthHeaders } from '@/storage/cloud-sync';
+import { fetchWithAuth } from '@/auth/request';
 
 export interface InstitutionMemberDto {
   id: string;
   userId: string;
-  role: 'ADMIN' | 'HOD' | 'FACULTY';
+  role: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT';
   departmentId: string | null;
   facultyId: string | null;
+  sectionId?: string | null;
   createdAt: string;
   user: {
     id: string;
@@ -17,9 +18,10 @@ export interface InstitutionMemberDto {
 export interface MemberInvitationDto {
   id: string;
   email: string;
-  role: 'ADMIN' | 'HOD' | 'FACULTY';
+  role: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT';
   departmentId: string | null;
   facultyId: string | null;
+  sectionId?: string | null;
   status: 'PENDING' | 'ACCEPTED' | 'REVOKED';
   token?: string;
   expiresAt: string;
@@ -29,7 +31,7 @@ export interface MemberInvitationDto {
 export interface InvitationDetailsDto {
   id: string;
   email: string;
-  role: 'ADMIN' | 'HOD' | 'FACULTY';
+  role: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT';
   institutionId: string;
   institutionName: string;
   institutionCode: string | null;
@@ -37,6 +39,7 @@ export interface InvitationDetailsDto {
   departmentId: string | null;
   departmentName: string | null;
   facultyId: string | null;
+  sectionId?: string | null;
   expiresAt: string;
   status: 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
 }
@@ -49,11 +52,8 @@ export interface MembersResponse {
 }
 
 export async function fetchMembersAndInvitations(): Promise<MembersResponse> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/members', {
+  const res = await fetchWithAuth('/api/members', {
     method: 'GET',
-    headers,
-    credentials: 'include',
   });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
@@ -64,15 +64,13 @@ export async function fetchMembersAndInvitations(): Promise<MembersResponse> {
 
 export async function inviteColleague(data: {
   email: string;
-  role: 'ADMIN' | 'HOD' | 'FACULTY';
+  role: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT';
   departmentId?: string;
   facultyId?: string;
+  sectionId?: string;
 }): Promise<MemberInvitationDto> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/members/invite', {
+  const res = await fetchWithAuth('/api/members/invite', {
     method: 'POST',
-    headers,
-    credentials: 'include',
     body: JSON.stringify(data),
   });
   if (!res.ok) {
@@ -86,16 +84,14 @@ export async function inviteColleague(data: {
 export async function updateMemberRole(
   memberId: string,
   patch: {
-    role?: 'ADMIN' | 'HOD' | 'FACULTY';
+    role?: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT';
     departmentId?: string | null;
     facultyId?: string | null;
+    sectionId?: string | null;
   },
 ): Promise<InstitutionMemberDto> {
-  const headers = await getAuthHeaders();
-  const res = await fetch(`/api/members/${encodeURIComponent(memberId)}`, {
+  const res = await fetchWithAuth(`/api/members/${encodeURIComponent(memberId)}`, {
     method: 'PATCH',
-    headers,
-    credentials: 'include',
     body: JSON.stringify(patch),
   });
   if (!res.ok) {
@@ -107,11 +103,8 @@ export async function updateMemberRole(
 }
 
 export async function removeMemberOrInvitation(memberId: string): Promise<void> {
-  const headers = await getAuthHeaders();
-  const res = await fetch(`/api/members/${encodeURIComponent(memberId)}`, {
+  const res = await fetchWithAuth(`/api/members/${encodeURIComponent(memberId)}`, {
     method: 'DELETE',
-    headers,
-    credentials: 'include',
   });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
@@ -131,12 +124,9 @@ export async function fetchInvitationByToken(token: string): Promise<{ valid: bo
   return data;
 }
 
-export async function acceptInvitation(token: string): Promise<{ ok: boolean; membership: { id: string; role: 'ADMIN' | 'HOD' | 'FACULTY'; institutionId: string; departmentId: string | null; facultyId: string | null }; message?: string }> {
-  const headers = await getAuthHeaders();
-  const res = await fetch(`/api/invitations/${encodeURIComponent(token)}/accept`, {
+export async function acceptInvitation(token: string): Promise<{ ok: boolean; membership: { id: string; role: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT'; institutionId: string; departmentId: string | null; facultyId: string | null; sectionId: string | null }; message?: string }> {
+  const res = await fetchWithAuth(`/api/invitations/${encodeURIComponent(token)}/accept`, {
     method: 'POST',
-    headers,
-    credentials: 'include',
   });
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
@@ -146,15 +136,13 @@ export async function acceptInvitation(token: string): Promise<{ ok: boolean; me
 }
 
 export async function adjustMyRole(data: {
-  role: 'ADMIN' | 'HOD' | 'FACULTY';
+  role: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT';
   departmentId?: string | null;
   facultyId?: string | null;
-}): Promise<{ ok: boolean; membership: { role: 'ADMIN' | 'HOD' | 'FACULTY'; departmentId: string | null; facultyId: string | null; institutionId: string }; message?: string }> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/members/me/role', {
+  sectionId?: string | null;
+}): Promise<{ ok: boolean; membership: { role: 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'FACULTY' | 'STUDENT'; departmentId: string | null; facultyId: string | null; sectionId: string | null; institutionId: string }; message?: string }> {
+  const res = await fetchWithAuth('/api/members/me/role', {
     method: 'PATCH',
-    headers,
-    credentials: 'include',
     body: JSON.stringify(data),
   });
   if (!res.ok) {

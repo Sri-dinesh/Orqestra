@@ -6,7 +6,7 @@ import { Button, Card } from '@/components/ui/primitives';
 
 interface DepartmentNotFoundProps {
   requestedId?: string;
-  targetPage?: 'configuration' | 'subjects' | 'faculty' | 'rooms' | 'generate' | 'timetable' | 'faculty-timetable' | 'master-timetable';
+  targetPage?: 'configuration' | 'subjects' | 'faculty' | 'rooms' | 'generate' | 'timetable' | 'faculty-timetable' | 'master-timetable' | 'room-timetable';
 }
 
 export const DepartmentNotFound: React.FC<DepartmentNotFoundProps> = ({

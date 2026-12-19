@@ -64,10 +64,13 @@ export function DepartmentsPage() {
 
   const deleteDepartment = async () => {
     if (!deletingDepartment) return;
+    const deletingLastDepartment = state.departments.length === 1;
     setIsDeleting(true);
     try {
       state.removeDepartment(deletingDepartment.id);
-      const result = await flushPersistence();
+      const result = await flushPersistence({
+        allowEmptyWorkspace: deletingLastDepartment,
+      });
       if (result.ok) {
         showToast('success', `${deletingDepartment.name} was deleted.`);
       } else {

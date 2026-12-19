@@ -1,14 +1,30 @@
 import { z } from 'zod';
 import {
+  AVAILABILITY_MODES,
+  BATCH_MODES,
   CONFLICT_TYPES,
   EDIT_OPERATIONS,
+  FACULTY_RANKS,
+  GENERATION_SCOPES,
+  PRIORITY_TIERS,
+  ROOM_BINDING_MODES,
+  SESSION_KINDS,
+  STAFF_KINDS,
   WORKING_DAYS,
 } from '../enums';
 
 /* ---------- Primitive schemas ---------- */
 
 export const workingDaySchema = z.enum(WORKING_DAYS);
-export const subjectTypeSchema = z.enum(['THEORY', 'LAB']);
+export const subjectTypeSchema = z.enum(['THEORY', 'LAB', 'ELECTIVE']);
+export const facultyRankSchema = z.enum(FACULTY_RANKS);
+export const staffKindSchema = z.enum(STAFF_KINDS);
+export const batchModeSchema = z.enum(BATCH_MODES);
+export const sessionKindSchema = z.enum(SESSION_KINDS);
+export const priorityTierSchema = z.enum(PRIORITY_TIERS);
+export const availabilityModeSchema = z.enum(AVAILABILITY_MODES);
+export const roomBindingModeSchema = z.enum(ROOM_BINDING_MODES);
+export const generationScopeSchema = z.enum(GENERATION_SCOPES);
 export const departmentStatusSchema = z.enum(['DRAFT', 'READY', 'ARCHIVED']);
 export const entrySourceSchema = z.enum(['GENERATED', 'MANUAL']);
 export const conflictSeveritySchema = z.enum(['ERROR', 'WARNING']);
@@ -36,6 +52,12 @@ export const subjectRequirementSchema = z.object({
   sessionsPerWeek: z.number().int().min(0),
 });
 
+export const labBatchSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1),
+  studentCount: z.number().int().min(0),
+});
+
 export const sectionSchema = z.object({
   id: z.string(),
   departmentId: z.string(),
@@ -47,6 +69,11 @@ export const sectionSchema = z.object({
   roomNo: z.string().optional(),
   classAdvisor: z.string().optional(),
   active: z.boolean(),
+  roomId: z.string().nullable().default(null),
+  roomBindingMode: roomBindingModeSchema.optional(),
+  classAdvisorFacultyId: z.string().nullable().optional(),
+  labBatches: z.array(labBatchSchema).optional(),
+  isFinalYear: z.boolean().optional(),
 });
 
 export const subjectSchema = z.object({
@@ -61,6 +88,12 @@ export const subjectSchema = z.object({
   eligibleFacultyIds: z.array(z.string()),
   eligibleSectionIds: z.array(z.string()),
   active: z.boolean(),
+  batchMode: batchModeSchema.optional(),
+  labBatchesPerSection: z.number().int().min(1).optional(),
+  labInstructorIds: z.array(z.string()).optional(),
+  isElective: z.boolean().optional(),
+  electiveGroupId: z.string().nullable().optional(),
+  preferredRoomIds: z.array(z.string()).optional(),
 });
 
 export const facultyAvailabilitySchema = z.object({
@@ -81,6 +114,14 @@ export const facultySchema = z.object({
   maxPeriodsPerDay: z.number().int().min(1).nullable(),
   maxPeriodsPerWeek: z.number().int().min(1).nullable(),
   active: z.boolean(),
+  rank: facultyRankSchema.nullable().optional(),
+  staffKind: staffKindSchema.optional(),
+  departmentIds: z.array(z.string()).optional(),
+  isHod: z.boolean().optional(),
+  isPrincipal: z.boolean().optional(),
+  minPeriodsPerWeek: z.number().int().min(0).nullable().optional(),
+  availabilityMode: availabilityModeSchema.optional(),
+  blockFirstPeriod: z.boolean().optional(),
 });
 
 export const periodTimingSchema = z.object({
@@ -125,6 +166,51 @@ export const breakSchema = z.object({
   endTime: z.string().optional(),
 });
 
+/* ---------- Fixed inputs ---------- */
+
+export const teachingAllotmentSchema = z.object({
+  id: z.string(),
+  sectionId: z.string(),
+  subjectId: z.string(),
+  facultyId: z.string(),
+  weeklyHours: z.number().int().min(0),
+  isPrimary: z.boolean(),
+  locked: z.boolean(),
+});
+
+export const fixedSessionSchema = z.object({
+  id: z.string(),
+  kind: z.literal('CDC'),
+  sectionId: z.string(),
+  subjectId: z.string(),
+  facultyId: z.string(),
+  roomId: z.string().nullable(),
+  dayIndex: z.number().int().min(0),
+  startPeriod: z.number().int().min(0),
+  durationPeriods: z.number().int().min(1).max(3),
+  batchIds: z.array(z.string()).optional(),
+  note: z.string().optional(),
+});
+
+export const electiveOptionSchema = z.object({
+  id: z.string(),
+  subjectId: z.string(),
+  facultyId: z.string(),
+  roomId: z.string().nullable(),
+  capacity: z.number().int().min(0),
+});
+
+export const electiveGroupSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1),
+  departmentId: z.string(),
+  year: z.number().int().min(1).max(8),
+  semester: z.number().int().min(1).max(12),
+  sectionsEligible: z.array(z.string()),
+  slotPositions: z.array(z.number().int().min(0)),
+  options: z.array(electiveOptionSchema),
+});
+
 /* ---------- Institution profile (descriptive only) ---------- */
 
 /** Type intentionally lives in ./models; re-exported there and via domain/index. */
@@ -149,12 +235,20 @@ export const timetableEntrySchema = z.object({
   sectionId: z.string(),
   subjectId: z.string(),
   facultyId: z.string(),
-  roomId: z.string().nullable().optional(),
+  roomId: z.string().nullable().default(null),
   dayIndex: z.number().int().min(0),
   startPeriod: z.number().int().min(0),
   durationPeriods: z.number().int().min(1).max(3),
   source: entrySourceSchema,
   revision: z.number().int().min(0),
+  batchIds: z.array(z.string()).optional(),
+  labInstructorId: z.string().nullable().optional(),
+  kind: sessionKindSchema.optional(),
+  priorityTier: priorityTierSchema.optional(),
+  isFixed: z.boolean().optional(),
+  electiveGroupId: z.string().nullable().optional(),
+  electiveOptionId: z.string().nullable().optional(),
+  allocatedFromVacantRoom: z.boolean().optional(),
 });
 
 export const configurationSnapshotSchema = z.object({
@@ -163,6 +257,12 @@ export const configurationSnapshotSchema = z.object({
   periodsPerDay: z.number().int().min(1),
   sectionIds: z.array(z.string()),
   subjectRequirementCounts: z.record(z.number()),
+  rankBands: z.array(z.object({
+    rank: facultyRankSchema.nullable().optional(),
+    minPeriodsPerWeek: z.number().int().min(0).nullable().optional(),
+    maxPeriodsPerWeek: z.number().int().min(0).nullable().optional(),
+  })).optional(),
+  firstPeriodBanFacultyIds: z.array(z.string()).optional(),
 });
 
 export const conflictSchema = z.object({
@@ -225,6 +325,8 @@ export const timetableVersionSchema = z.object({
 export const timetableSchema = z.object({
   id: z.string(),
   departmentId: z.string(),
+  runId: z.string().nullable().optional(),
+  generationScope: generationScopeSchema.optional(),
   name: z.string().min(1).optional(),
   description: z.string().optional(),
   configurationSnapshot: configurationSnapshotSchema,
@@ -254,7 +356,18 @@ export const generationSettingsSchema = z.object({
   maxBacktrackDepth: z.number().min(1).nullable(),
   maxSessionsPerSubjectPerDay: z.number().int().min(1).nullable(),
   maxLabSessionsPerSectionPerDay: z.number().int().min(1).nullable(),
+  maxConsecutiveTheory: z.number().int().min(1).nullable(),
+  maxGapsPerDay: z.number().int().min(0).nullable(),
   softWeights: softConstraintWeightsSchema,
+});
+
+export const hardConstraintPolicySchema = z.object({
+  enforceSectionCollision: z.boolean(),
+  enforceFacultyCollision: z.boolean(),
+  enforceLabAtomicity: z.boolean(),
+  enforceRequirementCounts: z.boolean(),
+  enforceRoomCollision: z.boolean(),
+  enforceBreaks: z.boolean(),
 });
 
 export const timetableConfigurationSchema = z.object({
@@ -266,14 +379,14 @@ export const timetableConfigurationSchema = z.object({
   sections: z.array(sectionSchema),
   subjects: z.array(subjectSchema),
   faculty: z.array(facultySchema),
-  hardConstraints: z.object({
-    enforceSectionCollision: z.boolean(),
-    enforceFacultyCollision: z.boolean(),
-    enforceLabAtomicity: z.boolean(),
-    enforceRequirementCounts: z.boolean(),
-  }),
+  rooms: z.array(roomSchema),
+  breaks: z.array(breakSchema),
+  hardConstraints: hardConstraintPolicySchema,
   softWeights: softConstraintWeightsSchema,
   generationSettings: generationSettingsSchema,
+  teachingAllotments: z.array(teachingAllotmentSchema).optional(),
+  fixedSessions: z.array(fixedSessionSchema).optional(),
+  electiveGroups: z.array(electiveGroupSchema).optional(),
 });
 
 /* ---------- Persisted workspace ---------- */
@@ -286,6 +399,16 @@ export const persistedWorkspacePayloadSchema = z.object({
   timetables: z.array(timetableSchema),
   rooms: z.array(roomSchema).optional(),
   breaks: z.array(breakSchema).optional(),
+  teachingAllotments: z.array(teachingAllotmentSchema).optional(),
+  fixedSessions: z.array(fixedSessionSchema).optional(),
+  electiveGroups: z.array(electiveGroupSchema).optional(),
+  migrationReport: z
+    .object({
+      schemaVersion: z.number().int(),
+      unresolvedRoomNos: z.array(z.string()),
+      unresolvedAdvisors: z.array(z.string()),
+    })
+    .optional(),
   activeDepartmentId: z.string().nullable(),
   activeTimetableId: z.string().nullable().optional(),
   collegeDetails: collegeDetailsSchema.optional(),

@@ -12,7 +12,7 @@ interface Props {
 export function TimetableGridHeader({ columns, periodTimings, breaks }: Props) {
   return (
     <tr>
-      <th className="p-1"></th>
+      <th className="pb-2 pr-1 text-left text-[10px] font-semibold uppercase tracking-wider text-[#94a3b8]">Day</th>
       {columns.map((col, i) => {
         let title: string;
         let sub: string | null = null;
@@ -21,15 +21,21 @@ export function TimetableGridHeader({ columns, periodTimings, breaks }: Props) {
           const t = periodTimings?.[col.teachingIndex];
           if (t?.start || t?.end) sub = [t?.start, t?.end].filter(Boolean).join(' – ');
         } else {
-          title = col.name;
+          title = col.name.slice(0, 1).toUpperCase();
           const b = breaks.find((x) => x.id === col.breakId);
           if (b?.startTime || b?.endTime) sub = [b?.startTime, b?.endTime].filter(Boolean).join(' – ');
         }
         return (
-          <th key={i} className="p-1 text-[11px] font-semibold uppercase tracking-wide text-body-gray">
-            <span className="block">{title}</span>
-            {sub && (
-              <span className="block text-[9px] font-medium normal-case tracking-normal text-body-gray/80">
+          <th
+            key={i}
+            title={col.kind === 'break' ? col.name : undefined}
+            className={`pb-2 text-center text-[11px] font-semibold uppercase tracking-wider ${
+              col.kind === 'break' ? 'text-[#a89f91]' : 'text-[#475569]'
+            }`}
+          >
+            <span className="block">{col.kind === 'break' ? col.name.slice(0, 5) : title}</span>
+            {sub && col.kind === 'teaching' && (
+              <span className="block text-[9px] font-normal normal-case tracking-normal text-[#94a3b8]">
                 {sub}
               </span>
             )}

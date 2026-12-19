@@ -9,7 +9,7 @@ import { useWorkspaceStore } from '@/state/stores/workspace-store';
 export interface PresetSubject {
   code: string;
   name: string;
-  type: 'THEORY' | 'LAB';
+  type: 'THEORY' | 'LAB' | 'ELECTIVE';
   /** Official course code for exports (e.g. "A8519"). */
   courseCode?: string;
   sessionsPerWeek: number;
@@ -39,7 +39,7 @@ export interface PresetDefinition {
     maxConsecutiveTheory?: number | null;
     maxGapsPerDay?: number | null;
   };
-  rooms?: { code: string; name: string; capacity: number; type: 'GENERAL' | 'THEORY' | 'LAB' }[];
+  rooms?: { code: string; name: string; capacity: number; type: 'GENERAL' | 'THEORY' | 'LAB' | 'ELECTIVE' }[];
   /** Break positions are teaching-coordinate: startPeriod = "after this many teaching periods". */
   breaks?: { name: string; dayIndex: number | null; startPeriod: number; durationPeriods: number; startTime?: string; endTime?: string }[];
   /** Wall-clock times per teaching period (index-aligned). */

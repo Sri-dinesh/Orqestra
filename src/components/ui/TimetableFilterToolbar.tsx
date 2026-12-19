@@ -1,10 +1,10 @@
 'use client';
 
 import React, { useRef, useEffect } from 'react';
-import { Search, X } from 'lucide-react';
+import { ChevronDown, Search, X } from 'lucide-react';
 import type { Faculty, Subject } from '@/domain/models';
 
-export type SlotTypeFilter = 'ALL' | 'THEORY' | 'LAB';
+export type SlotTypeFilter = 'ALL' | 'THEORY' | 'LAB' | 'ELECTIVE';
 
 export interface TimetableFilterState {
   searchQuery: string;
@@ -45,7 +45,7 @@ export function matchTimetableSlot(
     subjectCode?: string;
     subjectName?: string;
     facultyName?: string;
-    type?: 'THEORY' | 'LAB';
+    type?: 'THEORY' | 'LAB' | 'ELECTIVE';
   },
   filter: TimetableFilterState,
   entryDetails?: {
@@ -195,11 +195,11 @@ export const TimetableFilterToolbar: React.FC<TimetableFilterToolbarProps> = ({
           </div>
 
           {/* Subject Filter Dropdown */}
-          <div className="relative">
+          <div className="relative flex items-center">
             <select
               value={selectedSubjectId ?? ''}
               onChange={(e) => onSubjectSelect(e.target.value ? e.target.value : null)}
-              className="h-8 pl-2.5 pr-7 text-xs rounded-lg border border-[#e1e4e8] dark:border-[#2a2a2d] bg-[#f6f7f8] dark:bg-[#111112] text-[#121417] dark:text-[#ececec] focus:outline-none focus:border-[#3b6fe0] dark:focus:border-[#7aa2f7] cursor-pointer"
+              className="appearance-none h-8 max-w-[200px] py-0 leading-8 pl-2.5 pr-7 text-xs font-medium rounded-lg border border-[#e1e4e8] dark:border-[#2a2a2d] bg-[#f6f7f8] dark:bg-[#111112] text-[#121417] dark:text-[#ececec] hover:border-[#cfd4dc] focus:outline-none focus:border-[#3b6fe0] focus:ring-2 focus:ring-[#3b6fe0]/15 dark:focus:border-[#7aa2f7] cursor-pointer transition-colors"
               aria-label="Filter by subject"
             >
               <option value="">All Subjects</option>
@@ -209,14 +209,15 @@ export const TimetableFilterToolbar: React.FC<TimetableFilterToolbarProps> = ({
                 </option>
               ))}
             </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5b616b] dark:text-[#8c9199]" aria-hidden="true" />
           </div>
 
           {/* Faculty Filter Dropdown */}
-          <div className="relative">
+          <div className="relative flex items-center">
             <select
               value={selectedFacultyId ?? ''}
               onChange={(e) => onFacultySelect(e.target.value ? e.target.value : null)}
-              className="h-8 pl-2.5 pr-7 text-xs rounded-lg border border-[#e1e4e8] dark:border-[#2a2a2d] bg-[#f6f7f8] dark:bg-[#111112] text-[#121417] dark:text-[#ececec] focus:outline-none focus:border-[#3b6fe0] dark:focus:border-[#7aa2f7] cursor-pointer"
+              className="appearance-none h-8 max-w-[180px] py-0 leading-8 pl-2.5 pr-7 text-xs font-medium rounded-lg border border-[#e1e4e8] dark:border-[#2a2a2d] bg-[#f6f7f8] dark:bg-[#111112] text-[#121417] dark:text-[#ececec] hover:border-[#cfd4dc] focus:outline-none focus:border-[#3b6fe0] focus:ring-2 focus:ring-[#3b6fe0]/15 dark:focus:border-[#7aa2f7] cursor-pointer transition-colors"
               aria-label="Filter by faculty"
             >
               <option value="">All Faculty</option>
@@ -226,6 +227,7 @@ export const TimetableFilterToolbar: React.FC<TimetableFilterToolbarProps> = ({
                 </option>
               ))}
             </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5b616b] dark:text-[#8c9199]" aria-hidden="true" />
           </div>
 
           {/* Clear Filters Button */}
