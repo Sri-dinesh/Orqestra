@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   BarChart3,
@@ -8,11 +8,13 @@ import {
   Plus,
   Redo2,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
   UserCheck,
   Users,
+  Wrench,
 } from 'lucide-react';
 import { Badge, Button, Card, EditModal, Field, PageHeader, Select } from '@/components/ui/primitives';
 import { ConflictModal } from '@/components/ui/ConflictModal';
@@ -117,6 +119,30 @@ export function TimetablePage() {
   const [addSlot, setAddSlot] = useState<{ dayIndex: number; periodIndex: number; preferredSubjectId?: string } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [swapMode, setSwapMode] = useState(false);
+  const draggedIdRef = useRef<string | null>(null);
+
+  // Guarantee drag / swap state never gets stuck if drop occurs outside the grid or Esc is pressed.
+  useEffect(() => {
+    if (!isDragging && !swapMode) return;
+    const clearDrag = () => {
+      draggedIdRef.current = null;
+      setIsDragging(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        clearDrag();
+        setSwapMode(false);
+      }
+    };
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isDragging, swapMode]);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [timingsModalOpen, setTimingsModalOpen] = useState(false);
   const [substituteModalOpen, setSubstituteModalOpen] = useState(false);
@@ -127,6 +153,8 @@ export function TimetablePage() {
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [insightsModalOpen, setInsightsModalOpen] = useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
 
   // In-grid search and filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -264,10 +292,6 @@ export function TimetablePage() {
   const draggedSubject = useMemo(
     () => (draggedEntry ? subjects.find((s) => s.id === draggedEntry.subjectId) : null),
     [subjects, draggedEntry],
-  );
-  const draggedFaculty = useMemo(
-    () => (draggedEntry ? faculty.find((f) => f.id === draggedEntry.facultyId) : null),
-    [faculty, draggedEntry],
   );
 
   /** Subjects that this section is actually required to have (sensible add defaults). */
@@ -592,8 +616,8 @@ export function TimetablePage() {
     editor.selectEntry(cell.entryId);
   };
 
-  const moveSelectedTo = (dayIndex: number, periodIndex: number) => {
-    const entryId = editor.selectedEntryId;
+  const moveSelectedTo = (dayIndex: number, periodIndex: number, overrideEntryId?: string) => {
+    const entryId = overrideEntryId ?? editor.selectedEntryId;
     if (!entryId) {
       editor.showToast('warning', 'Select an entry first, then choose “Move here” on a target slot.');
       return;
@@ -615,10 +639,10 @@ export function TimetablePage() {
     setSwapMode(false);
   };
 
-  const swapSelectedWith = (dayIndex: number, periodIndex: number) => {
+  const swapSelectedWith = (dayIndex: number, periodIndex: number, overrideEntryId?: string) => {
     const target = cells[dayIndex]?.[periodIndex];
     if (!target?.entryId) return;
-    const sourceId = editor.selectedEntryId;
+    const sourceId = overrideEntryId ?? editor.selectedEntryId;
     if (!sourceId) return;
     const a = entryById.get(sourceId);
     const b = entryById.get(target.entryId);
@@ -889,13 +913,13 @@ export function TimetablePage() {
         </div>
       )}
 
-      {/* Workstation Control Toolbar */}
-      <div className="rounded-xl border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] p-3 shadow-xs space-y-3">
-        {/* Row 1: Context, Section Picker & Health Metrics */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e1e4e8]/60 dark:border-[#2a2a2d]/60 pb-2.5">
-          <div className="flex flex-wrap items-center gap-3">
+      {/* Unified Command Bar (Hick's Law: Section context left, focused actions right) */}
+      <div className="rounded-xl border border-[#e1e4e8] dark:border-[#2a2a2d] bg-white dark:bg-[#18181a] p-3 shadow-xs">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          {/* Left: Primary Context (Section + Optional Schedule + Fill Rate) */}
+          <div className="flex flex-wrap items-center gap-2.5">
             {deptTimetables.length > 1 && (
-              <label className="flex items-center gap-1.5 text-xs font-medium text-[#5b616b] dark:text-[#8c9199]">
+              <label className="flex w-full sm:w-auto items-center gap-1.5 text-xs font-medium text-[#5b616b] dark:text-[#8c9199]">
                 <span>Schedule:</span>
                 <Select
                   value={timetable.id}
@@ -903,7 +927,7 @@ export function TimetablePage() {
                     state.setActiveTimetable(e.target.value);
                     if (editor.selectedEntryId) editor.selectEntry(null);
                   }}
-                  className="w-48 text-xs font-semibold"
+                  className="w-full sm:w-44 text-xs font-semibold"
                   aria-label="Select schedule"
                 >
                   {deptTimetables.map((t) => (
@@ -915,8 +939,8 @@ export function TimetablePage() {
               </label>
             )}
 
-            <label className="flex items-center gap-1.5 text-xs font-medium text-[#5b616b] dark:text-[#8c9199]">
-              <Users className="w-3.5 h-3.5 text-[#3b6fe0] dark:text-[#7aa2f7]" />
+            <label className="flex w-full sm:w-auto items-center gap-1.5 text-xs font-medium text-[#5b616b] dark:text-[#8c9199]">
+              <Users className="w-3.5 h-3.5 shrink-0 text-[#3b6fe0] dark:text-[#7aa2f7]" />
               <span className="font-semibold text-[#121417] dark:text-[#ececec]">Section:</span>
               <Select
                 value={activeSectionId ?? ''}
@@ -924,34 +948,50 @@ export function TimetablePage() {
                   setSelectedSectionId(e.target.value);
                   if (editor.selectedEntryId) editor.selectEntry(null);
                 }}
-                className="w-44 text-xs font-bold"
+                className="w-full sm:w-44 text-xs font-bold"
                 aria-label="Select section"
               >
-                {sections.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
-                ))}
+                {(() => {
+                  const byYear = new Map<number, typeof sections>();
+                  for (const s of sections) {
+                    const y = s.year ?? 0;
+                    const list = byYear.get(y) ?? [];
+                    list.push(s);
+                    byYear.set(y, list);
+                  }
+                  const years = [...byYear.keys()].sort((a, b) => (a === 0 ? 1 : b === 0 ? -1 : a - b));
+                  return years.map((y) => {
+                    const group = [...(byYear.get(y) ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+                    return (
+                      <optgroup key={y} label={y > 0 ? `Year ${y}` : 'Other'}>
+                        {group.map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </optgroup>
+                    );
+                  });
+                })()}
               </Select>
             </label>
 
-            {/* Fill-rate stats */}
             {(() => {
               const totalTeachingSlots = department.workingDays.length * department.periodsPerDay;
               const assignedPeriods = entries.reduce((sum, e) => sum + e.durationPeriods, 0);
               const fillPct = totalTeachingSlots > 0 ? Math.round((assignedPeriods / totalTeachingSlots) * 100) : 0;
               const tone =
-                fillPct === 100 ? 'text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60' :
-                fillPct >= 75 ? 'text-blue-700 bg-blue-50 dark:bg-blue-950/40 dark:text-blue-400 border-blue-200 dark:border-blue-800/60' :
-                fillPct >= 40 ? 'text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400 border-amber-200 dark:border-amber-800/60' :
-                'text-red-700 bg-red-50 dark:bg-red-950/40 dark:text-red-400 border-red-200 dark:border-red-800/60';
+                fillPct === 100 ? 'text-emerald-700 bg-emerald-50 border-emerald-200' :
+                fillPct >= 75 ? 'text-blue-700 bg-blue-50 border-blue-200' :
+                fillPct >= 40 ? 'text-amber-700 bg-amber-50 border-amber-200' :
+                'text-red-700 bg-red-50 border-red-200';
               const barColor =
                 fillPct === 100 ? 'bg-emerald-500' :
                 fillPct >= 75 ? 'bg-blue-500' :
                 fillPct >= 40 ? 'bg-amber-400' :
                 'bg-red-400';
               return (
-                <div className={`flex items-center gap-2.5 rounded-md border px-2.5 py-1 text-xs ${tone}`} title={`${assignedPeriods} of ${totalTeachingSlots} teaching slots filled`}>
-                  <span className="font-semibold tabular-nums">{assignedPeriods}/{totalTeachingSlots} slots</span>
-                  <div className="h-1.5 w-16 overflow-hidden rounded-full bg-current/20">
+                <div className={`flex items-center gap-2 rounded-md border px-2.5 py-1 text-xs ${tone}`} title={`${assignedPeriods} of ${totalTeachingSlots} teaching slots filled`}>
+                  <span className="font-semibold tabular-nums">{assignedPeriods}/{totalTeachingSlots}</span>
+                  <div className="h-1.5 w-12 overflow-hidden rounded-full bg-current/20">
                     <div className={`h-full rounded-full transition-all duration-300 ${barColor}`} style={{ width: `${fillPct}%` }} />
                   </div>
                   <span className="font-bold tabular-nums">{fillPct}%</span>
@@ -960,117 +1000,47 @@ export function TimetablePage() {
             })()}
           </div>
 
-          {/* Quick Insights & Shortcuts triggers on the right of Row 1 */}
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setInsightsModalOpen(true)}
-              title="View Schedule Analytics & Workload Insights"
-              className="inline-flex items-center gap-1.5"
-            >
-              <BarChart3 className="w-3.5 h-3.5 text-[#3b6fe0] dark:text-[#7aa2f7]" />
-              <span>Insights</span>
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setShortcutsModalOpen(true)}
-              title="View Keyboard Shortcuts & Gestures (?)"
-              className="inline-flex items-center gap-1.5"
-            >
-              <Keyboard className="w-3.5 h-3.5 text-[#5b616b] dark:text-[#8c9199]" />
-              <span className="hidden sm:inline">Shortcuts</span>
-              <kbd className="hidden sm:inline-flex items-center px-1 py-0.2 rounded text-[9px] font-mono bg-black/5 dark:bg-white/10 text-[#5b616b] dark:text-[#8c9199]">?</kbd>
-            </Button>
-          </div>
-        </div>
-
-        {/* Row 2: Editing tools, History, Share/Export, and Lifecycle */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* Left: History & Edit Tools */}
+          {/* Right: Core Editing & Lifecycle Actions */}
           <div className="flex flex-wrap items-center gap-2">
             {!isFaculty && (
-              <>
-                {/* Undo / Redo Group */}
-                <div className="inline-flex items-center rounded-md border border-[#e1e4e8] dark:border-[#2a2a2d] bg-[#f6f7f8] dark:bg-[#111112] p-0.5 shadow-xs">
-                  <button
-                    type="button"
-                    onClick={handleUndo}
-                    disabled={editor.undoStack.length === 0}
-                    className="p-1.5 rounded text-[#121417] dark:text-[#ececec] hover:bg-white dark:hover:bg-[#18181a] disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer transition-colors"
-                    title="Undo (Ctrl+Z)"
-                    aria-label="Undo"
-                  >
-                    <Undo2 className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="h-3.5 w-px bg-[#e1e4e8] dark:bg-[#2a2a2d] mx-0.5" />
-                  <button
-                    type="button"
-                    onClick={handleRedo}
-                    disabled={editor.redoStack.length === 0}
-                    className="p-1.5 rounded text-[#121417] dark:text-[#ececec] hover:bg-white dark:hover:bg-[#18181a] disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer transition-colors"
-                    title="Redo (Ctrl+Y)"
-                    aria-label="Redo"
-                  >
-                    <Redo2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setDetailsModalOpen(true)}
-                  className="inline-flex items-center gap-1.5"
-                  title="Edit timetable metadata"
+              <div className="inline-flex items-center rounded-md border border-[#e1e4e8] dark:border-[#2a2a2d] bg-[#f6f7f8] dark:bg-[#111112] p-0.5">
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={editor.undoStack.length === 0}
+                  className="p-1.5 rounded text-[#121417] dark:text-[#ececec] hover:bg-white dark:hover:bg-[#18181a] disabled:opacity-35 cursor-pointer transition-colors"
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
                 >
-                  <Edit3 className="h-3.5 w-3.5 text-[#5b616b] dark:text-[#8c9199]" />
-                  <span>Edit details</span>
-                </Button>
-
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    setSubstituteTargetEntryId(editor.selectedEntryId);
-                    setSubstituteModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5"
-                  title="Find substitute faculty for selected slot"
+                  <Undo2 className="w-3.5 h-3.5" />
+                </button>
+                <span className="h-3.5 w-px bg-[#e1e4e8] dark:bg-[#2a2a2d] mx-0.5" />
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={editor.redoStack.length === 0}
+                  className="p-1.5 rounded text-[#121417] dark:text-[#ececec] hover:bg-white dark:hover:bg-[#18181a] disabled:opacity-35 cursor-pointer transition-colors"
+                  title="Redo (Ctrl+Y)"
+                  aria-label="Redo"
                 >
-                  <UserCheck className="h-3.5 w-3.5 text-[#5b616b] dark:text-[#8c9199]" />
-                  <span>Substitute Assistant</span>
-                </Button>
-
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setTimingsModalOpen(true)}
-                  className="inline-flex items-center gap-1.5"
-                  title="Customize bell schedule and break intervals"
-                >
-                  <Clock className="h-3.5 w-3.5 text-[#5b616b] dark:text-[#8c9199]" />
-                  <span>Adjust Timings</span>
-                </Button>
-              </>
+                  <Redo2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
-          </div>
 
-          {/* Right: Export, Share, Regenerate, and More Actions */}
-          <div className="flex flex-wrap items-center gap-2">
-            {!isFaculty && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={handlePublish}
-                disabled={publishing}
-                className="inline-flex items-center gap-1.5"
-                title="Publish timetable to public view portal"
-              >
-                <Share2 className="w-3.5 h-3.5 text-[#3b6fe0] dark:text-[#7aa2f7]" />
-                <span>{publishing ? 'Publishing…' : 'Share Portal'}</span>
-              </Button>
-            )}
+            <Button
+              variant={filtersOpen || isFilterActive ? 'primary' : 'secondary'}
+              size="sm"
+              onClick={() => setFiltersOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5"
+              title="Search & filter timetable"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filter</span>
+              {isFilterActive && (
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-white" aria-hidden="true" />
+              )}
+            </Button>
 
             <ExportDropdown
               onPreview={() => setPreviewModalOpen(true)}
@@ -1078,6 +1048,91 @@ export function TimetablePage() {
               onExportExcel={doExportExcel}
               onPrint={() => window.print()}
             />
+
+            {!isFaculty && (
+              <div className="relative">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setToolsOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5"
+                  aria-expanded={toolsOpen}
+                >
+                  <Wrench className="w-3.5 h-3.5 text-[#5b616b]" />
+                  <span>Tools</span>
+                </Button>
+                {toolsOpen && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setToolsOpen(false)} />
+                    <div className="absolute right-0 mt-1.5 z-40 w-52 rounded-lg border border-[#e1e4e8] bg-white py-1 shadow-lg text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsOpen(false);
+                          setSubstituteTargetEntryId(editor.selectedEntryId);
+                          setSubstituteModalOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink hover:bg-[#f6f7f8] cursor-pointer"
+                      >
+                        <UserCheck className="w-3.5 h-3.5 text-[#5b616b]" /> Substitute Assistant
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsOpen(false);
+                          setTimingsModalOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink hover:bg-[#f6f7f8] cursor-pointer"
+                      >
+                        <Clock className="w-3.5 h-3.5 text-[#5b616b]" /> Adjust Timings
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsOpen(false);
+                          setDetailsModalOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink hover:bg-[#f6f7f8] cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-[#5b616b]" /> Edit Details
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsOpen(false);
+                          handlePublish();
+                        }}
+                        disabled={publishing}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink hover:bg-[#f6f7f8] cursor-pointer disabled:opacity-50"
+                      >
+                        <Share2 className="w-3.5 h-3.5 text-[#3b6fe0]" /> {publishing ? 'Publishing…' : 'Share Portal'}
+                      </button>
+                      <div className="my-1 border-t border-[#e1e4e8]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsOpen(false);
+                          setInsightsModalOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink hover:bg-[#f6f7f8] cursor-pointer"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5 text-[#3b6fe0]" /> Insights & Analytics
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsOpen(false);
+                          setShortcutsModalOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink hover:bg-[#f6f7f8] cursor-pointer"
+                      >
+                        <Keyboard className="w-3.5 h-3.5 text-[#5b616b]" /> Shortcuts (?)
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
 
             {!isFaculty && (
               <>
@@ -1098,6 +1153,23 @@ export function TimetablePage() {
         </div>
       </div>
 
+      {(filtersOpen || isFilterActive) && (
+        <TimetableFilterToolbar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          typeFilter={typeFilter}
+          onTypeFilterChange={setTypeFilter}
+          selectedSubjectId={selectedSubjectId}
+          onSubjectSelect={setSelectedSubjectId}
+          selectedFacultyId={selectedFacultyId}
+          onFacultySelect={setSelectedFacultyId}
+          subjects={subjects}
+          faculty={faculty}
+          matchStats={matchStats}
+          onClearFilters={handleClearFilters}
+        />
+      )}
+
       <div className="flex flex-col gap-3">
         {editor.selectedEntryId && (() => {
           const sel = entryById.get(editor.selectedEntryId);
@@ -1108,25 +1180,25 @@ export function TimetablePage() {
             ? `${department.workingDays[sel.dayIndex]?.slice(0, 3) ?? ''} ${gridColumnLabel(layout, sel.startPeriod)}`
             : '';
           return (
-            <div className={`flex flex-wrap items-center gap-2.5 rounded-lg border px-3.5 py-2.5 transition-colors ${
+            <div className={`flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between rounded-lg border px-3.5 py-2.5 transition-colors ${
               swapMode
                 ? 'border-sky-300 bg-sky-50/90 text-sky-950'
                 : 'border-[#d6e2ff] bg-[#f4f7ff] text-ink'
             }`}>
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="inline-flex items-center rounded bg-metric-blue px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
                   {swapMode ? 'Swap Mode' : 'Selected'}
                 </span>
                 <span className="font-semibold">{selSub?.code ?? 'Session'}</span>
                 {selSlot && <span className="text-[#5b616b]">· {selSlot}</span>}
-                {selFac && <span className="hidden sm:inline text-[#5b616b]">· {selFac.name}</span>}
+                {selFac && <span className="text-[#5b616b]">· {selFac.name}</span>}
                 {swapMode && (
-                  <span className="ml-1 font-medium text-sky-700">
+                  <span className="font-medium text-sky-700">
                     Click any highlighted slot to swap
                   </span>
                 )}
               </div>
-              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {!selLocked && (
                   <Button
                     variant={swapMode ? 'primary' : 'secondary'}
@@ -1144,14 +1216,14 @@ export function TimetablePage() {
                     setSubstituteModalOpen(true);
                   }}
                 >
-                  Find Substitute…
+                  Substitute…
                 </Button>
                 <Button variant="secondary" size="sm" onClick={() => setEditingEntryId(editor.selectedEntryId)}>
                   Edit…
                 </Button>
                 <Button variant="secondary" size="sm" onClick={clearSelected}>Clear</Button>
                 <Select
-                  className="w-40"
+                  className="w-36 sm:w-40"
                   aria-label="Change faculty for selected entry"
                   onChange={(e) => {
                     if (e.target.value) changeFacultyForSelected(e.target.value);
@@ -1181,24 +1253,15 @@ export function TimetablePage() {
         })()}
       </div>
 
-      <TimetableFilterToolbar
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        typeFilter={typeFilter}
-        onTypeFilterChange={setTypeFilter}
-        selectedSubjectId={selectedSubjectId}
-        onSubjectSelect={setSelectedSubjectId}
-        selectedFacultyId={selectedFacultyId}
-        onFacultySelect={setSelectedFacultyId}
-        subjects={subjects}
-        faculty={faculty}
-        matchStats={matchStats}
-        onClearFilters={handleClearFilters}
-      />
-
       <Card title={`${activeSection?.name ?? 'Section'} — weekly grid`}>
         <div className="overflow-x-auto pb-1">
-          <table className="w-full min-w-[780px] table-fixed border-separate border-spacing-1 text-sm">
+          <table className="w-full min-w-[820px] table-fixed border-separate border-spacing-1.5 text-sm">
+            <colgroup>
+              <col className="w-14" />
+              {layout.columns.map((col, i) => (
+                <col key={i} className={col.kind === 'break' ? 'w-14' : undefined} />
+              ))}
+            </colgroup>
             <thead>
               <TimetableGridHeader
                 columns={layout.columns}
@@ -1209,24 +1272,28 @@ export function TimetablePage() {
             <tbody>
               {cells.map((row, dayIndex) => (
                 <tr key={dayIndex}>
-                  <th className="whitespace-nowrap rounded-lg bg-[#eef0f2] px-2.5 text-[11px] font-semibold text-[#121417]">
+                  <th className="whitespace-nowrap rounded-lg bg-[#f8fafc] px-2 text-center text-[11px] font-bold uppercase tracking-wider text-[#475569]">
                     {department.workingDays[dayIndex].slice(0, 3)}
                   </th>
                   {row.map((cell) => {
-                    // Break columns (e.g. lunch): labeled, non-interactive, excluded
-                    // from selection, drag-and-drop, previews and add-session.
+                    // Break columns (e.g. lunch): slim vertical divider, non-interactive.
                     if (cell.breakName) {
                       return (
                         <td
                           key={cell.periodIndex}
-                          className="rounded-lg bg-[#fdf6e9] p-1 align-middle ring-1 ring-inset ring-[#f0dfb8]"
+                          className="rounded-lg p-1 align-middle text-center"
+                          style={{
+                            backgroundColor: '#fcf3e1',
+                            border: '1px solid #ebd2a0',
+                          }}
                           title={cell.breakName}
                         >
                           <span
-                            className="block rounded-md p-1.5 text-center text-[10px] font-semibold uppercase tracking-wide text-[#92690e]"
+                            className="block select-none text-[10px] font-bold uppercase tracking-wider"
+                            style={{ color: '#92600e' }}
                             aria-label={`${cell.breakName} — ${department.workingDays[cell.dayIndex]}`}
                           >
-                            🍽 {cell.breakName}
+                            {cell.breakName}
                           </span>
                         </td>
                       );
@@ -1243,36 +1310,41 @@ export function TimetablePage() {
                     const filterDimming = isFilterActive && !isMatch ? 'opacity-25 hover:opacity-80 transition-opacity' : '';
                     const filterRing = isFilterActive && isMatch && occupied ? 'ring-2 ring-[#3b6fe0] dark:ring-[#7aa2f7] shadow-sm z-10' : '';
                     const isTargetBlocked = Boolean(preview) || (swapMode && occupied && isLockedCell);
-                    const bg = !occupied
+                    const isCdc = cell.kind === 'CDC';
+                    const isElective = cell.kind === 'ELECTIVE' || cell.type === 'ELECTIVE';
+                    const isLab = cell.type === 'LAB';
+                    const cellStyle: React.CSSProperties = !occupied
                       ? isDragging && !isOwnSlot
                         ? preview
-                          ? 'bg-[#f6f7f9] opacity-45'
-                          : 'bg-emerald-50/80 hover:bg-emerald-100/80'
-                        : 'bg-[#ffffff] hover:bg-[#f2f4f8]'
+                          ? { backgroundColor: '#f8fafc', border: '1px dashed #e2e8f0', opacity: 0.45 }
+                          : { backgroundColor: '#ecfdf5', border: '1.5px dashed #34d399' }
+                        : { backgroundColor: '#ffffff', border: '1px dashed #cbd5e1' }
                       : isConflict
-                        ? 'bg-danger-bg'
+                        ? { backgroundColor: '#feecee', border: '1px solid #f5c2c7', borderLeft: '4px solid #dc2626' }
                         : showInteractiveTargets && !isOwnSlot && !isTargetBlocked
-                          ? 'bg-sky-50/90 hover:bg-sky-100/90'
+                          ? { backgroundColor: '#e0f2fe', border: '1px solid #7dd3fc', borderLeft: '4px solid #0284c7' }
                           : showInteractiveTargets && !isOwnSlot && isTargetBlocked
-                            ? 'bg-[#f3f4f6] opacity-45'
-                            : cell.type === 'LAB'
-                              ? 'bg-[#ece6ff]'
-                              : cell.type === 'ELECTIVE'
-                                ? 'bg-[#dff2ee]'
-                                : 'bg-[#e8eeff]';
-                    const previewRing = '';
+                            ? { backgroundColor: '#f1f5f9', border: '1px solid #e2e8f0', opacity: 0.42 }
+                            : isLab
+                              ? { backgroundColor: '#f1ecff', border: '1px solid #d8ccff', borderLeft: '4px solid #7c3aed' }
+                              : isElective
+                                ? { backgroundColor: '#e6f7f3', border: '1px solid #b2e5d9', borderLeft: '4px solid #0d9488' }
+                                : isCdc
+                                  ? { backgroundColor: '#fef6e7', border: '1px solid #f6d9a0', borderLeft: '4px solid #d97706' }
+                                  : { backgroundColor: '#eef3ff', border: '1px solid #c7d7fe', borderLeft: '4px solid #3b6fe0' };
                     const dragRing =
                       showInteractiveTargets && !isOwnSlot && !isTargetBlocked
                         ? occupied
-                          ? 'ring-2 ring-sky-500/80 shadow-xs'
+                          ? 'ring-2 ring-sky-400/70 shadow-xs'
                           : isDragging
-                            ? 'ring-2 ring-emerald-500/80 shadow-xs'
+                            ? 'ring-2 ring-emerald-400/70 shadow-xs'
                             : ''
                         : '';
                     return (
                       <td
                         key={cell.periodIndex}
-                        className={`rounded-lg p-1 align-top transition-all duration-150 ${bg} ${isSelected ? 'ring-2 ring-metric-blue' : ''} ${previewRing} ${dragRing} ${filterRing} ${filterDimming}`}
+                        style={cellStyle}
+                        className={`rounded-lg p-0 align-top transition-all duration-150 ${isSelected ? 'ring-2 ring-[#3b6fe0] shadow-sm' : ''} ${dragRing} ${filterRing} ${filterDimming}`}
                         title={
                           preview && !isOwnSlot
                             ? `${preview.kind === 'MOVE' ? 'Move' : 'Swap'} blocked: ${preview.reason.replace(/_/g, ' ').toLowerCase()}`
@@ -1284,35 +1356,45 @@ export function TimetablePage() {
                                 ? `${cell.subjectName} — ${cell.facultyName}`
                                 : undefined
                         }
-                        draggable={occupied && !cell.isFixed && cell.kind !== 'CDC' && cell.kind !== 'ELECTIVE'}
+                        draggable={occupied && cell.isStart && !isFaculty && !isLockedCell}
                         onDragStart={(e) => {
-                          if (!cell.entryId || cell.isFixed || cell.kind === 'CDC' || cell.kind === 'ELECTIVE') {
+                          if (!cell.entryId || !cell.isStart || isFaculty || isLockedCell) {
                             e.preventDefault();
                             return;
                           }
-                          e.dataTransfer.setData('text/plain', cell.entryId);
+                          const entryId = cell.entryId;
+                          draggedIdRef.current = entryId;
+                          e.dataTransfer.setData('text/plain', entryId);
                           e.dataTransfer.effectAllowed = 'move';
-                          // Select immediately so the blocked-target previews
-                          // (red/amber rings) are live for the whole drag.
-                          editor.selectEntry(cell.entryId);
-                          setIsDragging(true);
+                          // Defer state update to next animation frame so the browser
+                          // captures the drag ghost before React re-renders the cell.
+                          requestAnimationFrame(() => {
+                            if (draggedIdRef.current === entryId) {
+                              editor.selectEntry(entryId);
+                              setSwapMode(false);
+                              setIsDragging(true);
+                            }
+                          });
                         }}
-                        onDragEnd={() => setIsDragging(false)}
+                        onDragEnd={() => {
+                          draggedIdRef.current = null;
+                          setIsDragging(false);
+                        }}
                         onDragOver={(e) => {
-                          if (!editor.selectedEntryId || isOwnSlot) return;
+                          const activeDragId = draggedIdRef.current || editor.selectedEntryId;
+                          if (!activeDragId || isOwnSlot) return;
                           e.preventDefault();
                           e.dataTransfer.dropEffect = 'move';
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          const draggedId = e.dataTransfer.getData('text/plain');
+                          const draggedId = e.dataTransfer.getData('text/plain') || draggedIdRef.current;
+                          draggedIdRef.current = null;
                           setIsDragging(false);
-                          // Ignore drops of foreign content (other apps/tabs).
-                          if (draggedId && draggedId !== editor.selectedEntryId) return;
                           const sourceId = draggedId || editor.selectedEntryId;
                           if (!sourceId || sourceId === cell.entryId) return;
-                          if (!cell.entryId) moveSelectedTo(cell.dayIndex, cell.periodIndex);
-                          else swapSelectedWith(cell.dayIndex, cell.periodIndex);
+                          if (!cell.entryId) moveSelectedTo(cell.dayIndex, cell.periodIndex, sourceId);
+                          else swapSelectedWith(cell.dayIndex, cell.periodIndex, sourceId);
                         }}
                         onContextMenu={(e) => {
                           // Swap lives on the cell (not just empty slots): with a
@@ -1329,48 +1411,72 @@ export function TimetablePage() {
                         {occupied && cell.isStart ? (
                           <button
                             type="button"
-                            className={`w-full rounded-md p-1.5 text-left focus-visible:outline-2 focus-visible:outline-metric-blue ${
+                            className={`flex min-h-[60px] w-full flex-col justify-between rounded-md px-2 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-metric-blue ${
                               isFaculty ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
                             }`}
                             onClick={() => onCellClick(cell)}
                             onDoubleClick={!isFaculty ? () => setEditingEntryId(cell.entryId) : undefined}
                             aria-label={`${cell.subjectCode} ${cell.facultyName} day ${cell.dayIndex + 1} ${gridColumnLabel(layout, cell.periodIndex)}`}
                           >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="min-w-0 truncate text-[11px] font-semibold tracking-tight text-ink">{cell.subjectCode}</span>
-                              {isFilterActive && isMatch && (
-                                <span className="shrink-0 text-[9px] font-bold px-1 rounded bg-[#3b6fe0] text-white dark:bg-[#7aa2f7] dark:text-[#111112]">
-                                  MATCH
+                            <div>
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="min-w-0 truncate text-[11.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">
+                                  {cell.subjectCode}
                                 </span>
-                              )}
-                              {(cell.isFixed || cell.kind === 'CDC' || cell.kind === 'ELECTIVE') && (
-                                <span
-                                  className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide ${
-                                    cell.kind === 'ELECTIVE'
-                                      ? 'bg-[#0f766e] text-white'
-                                      : 'bg-[#8a6110] text-white'
-                                  }`}
-                                  title="Locked entry (CDC/elective) — cannot be moved"
-                                >
-                                  {cell.kind === 'CDC' ? 'CDC' : cell.kind === 'ELECTIVE' ? 'ELE' : 'LOCK'}
-                                </span>
-                              )}
-                              {cell.kind === 'FREE_CLASS' && (
-                                <span className="shrink-0 text-[9px] font-bold px-1 rounded bg-emerald-600 text-white">FREE</span>
-                              )}
-                            </div>
-                            <span className="block truncate text-[10px] text-[#5b616b]">{cell.facultyName}</span>
-                            {cell.type === 'LAB' && <span className="block text-[9px] font-semibold text-[#5b3fb8]">LAB (2p)</span>}
-                            {showInteractiveTargets && !isOwnSlot && !isTargetBlocked && (
-                              <span className="block mt-1 text-[9px] font-semibold text-sky-700 bg-sky-100/90 px-1 py-0.5 rounded truncate">
-                                {isDragging ? '⇄ Drop to swap' : '⇄ Click to swap'}
+                                {isFilterActive && isMatch && (
+                                  <span className="shrink-0 rounded bg-[#3b6fe0] px-1 text-[9px] font-bold text-white">
+                                    MATCH
+                                  </span>
+                                )}
+                              </div>
+                              <span className="mt-0.5 block truncate text-[10px] text-[#64748b]">
+                                {cell.facultyName}
                               </span>
+                            </div>
+                            {(isLab || isCdc || isElective || cell.kind === 'FREE_CLASS' || (showInteractiveTargets && !isOwnSlot && !isTargetBlocked)) && (
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                {isLab && (
+                                  <span
+                                    className="rounded px-1.5 py-0.5 text-[9px] font-semibold"
+                                    style={{ backgroundColor: '#e4daff', color: '#5b21b6' }}
+                                  >
+                                    LAB · 2p
+                                  </span>
+                                )}
+                                {isCdc && (
+                                  <span
+                                    className="rounded px-1.5 py-0.5 text-[9px] font-semibold"
+                                    style={{ backgroundColor: '#fde8bd', color: '#92400e' }}
+                                  >
+                                    CDC
+                                  </span>
+                                )}
+                                {isElective && (
+                                  <span
+                                    className="rounded px-1.5 py-0.5 text-[9px] font-semibold"
+                                    style={{ backgroundColor: '#c3efe4', color: '#0f766e' }}
+                                  >
+                                    Elective
+                                  </span>
+                                )}
+                                {cell.kind === 'FREE_CLASS' && (
+                                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-700">
+                                    Free
+                                  </span>
+                                )}
+                                {showInteractiveTargets && !isOwnSlot && !isTargetBlocked && (
+                                  <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[9px] font-semibold text-sky-700">
+                                    {isDragging ? '⇄ Drop' : '⇄ Swap'}
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </button>
                         ) : occupied && cell.isContinuation ? (
-                          <span className={`block p-1.5 text-[10px] text-[#5b616b] ${isFaculty ? 'cursor-default' : 'cursor-grab'}`}>
-                            ↳ {cell.subjectCode}
-                          </span>
+                          <div className={`flex min-h-[60px] flex-col justify-center px-2 py-1.5 text-[10px] text-[#7c3aed]/80 ${isFaculty ? 'cursor-default' : 'cursor-grab'}`}>
+                            <span className="truncate font-medium">↳ {cell.subjectCode}</span>
+                            <span className="text-[9px] text-[#94a3b8]">cont.</span>
+                          </div>
                         ) : isFaculty ? (
                           <div className="h-12 w-full flex items-center justify-center rounded-md text-[10px] text-[#5b616b]/30 font-mono">
                             —
@@ -1413,24 +1519,25 @@ export function TimetablePage() {
             </tbody>
           </table>
         </div>
-        <ul className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#5b616b]" aria-label="Grid legend">
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#e8eeff] ring-1 ring-inset ring-hairline" aria-hidden="true" /> Theory</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#ece6ff] ring-1 ring-inset ring-hairline" aria-hidden="true" /> Lab (2p)</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#dff2ee] ring-1 ring-inset ring-hairline" aria-hidden="true" /> Elective</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-surface-1 ring-1 ring-inset ring-hairline" aria-hidden="true" /> Free slot</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#fdf6e9] ring-1 ring-inset ring-[#f0dfb8]" aria-hidden="true" /> Break</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-danger-bg ring-1 ring-inset ring-hairline" aria-hidden="true" /> Conflict</li>
-          <li className="flex items-center gap-1.5"><span className="h-3.5 w-5 rounded bg-[#e8eeff] ring-2 ring-metric-blue" aria-hidden="true" /> Selected</li>
-          <li className="flex items-center gap-1.5"><span className="text-[11px] text-[#5b616b]" aria-hidden="true">↳</span> Lab continuation</li>
+        <ul className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-[#e2e8f0] pt-3 text-[11px] text-[#475569]" aria-label="Grid legend">
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-4 rounded-sm" style={{ backgroundColor: '#eef3ff', border: '1px solid #c7d7fe', borderLeft: '3px solid #3b6fe0' }} aria-hidden="true" /> Theory</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-4 rounded-sm" style={{ backgroundColor: '#f1ecff', border: '1px solid #d8ccff', borderLeft: '3px solid #7c3aed' }} aria-hidden="true" /> Lab (2p)</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-4 rounded-sm" style={{ backgroundColor: '#e6f7f3', border: '1px solid #b2e5d9', borderLeft: '3px solid #0d9488' }} aria-hidden="true" /> Elective</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-4 rounded-sm" style={{ backgroundColor: '#fef6e7', border: '1px solid #f6d9a0', borderLeft: '3px solid #d97706' }} aria-hidden="true" /> CDC</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-4 rounded-sm" style={{ backgroundColor: '#fcf3e1', border: '1px solid #ebd2a0' }} aria-hidden="true" /> Break</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-4 rounded-sm" style={{ backgroundColor: '#feecee', border: '1px solid #f5c2c7', borderLeft: '3px solid #dc2626' }} aria-hidden="true" /> Conflict</li>
+          <li className="flex items-center gap-1.5"><span className="h-3.5 w-4 rounded-sm" style={{ backgroundColor: '#eef3ff', border: '2px solid #3b6fe0' }} aria-hidden="true" /> Selected</li>
         </ul>
         <p className="mt-2 text-xs text-[#5b616b]">
           Click any session to select, then use <strong>⇄ Swap Slot</strong> or drag-and-drop to move/swap. Double-click a session to edit; click an empty slot to add.
         </p>
       </Card>
 
-      {allocationSummary && (
-        <Card
-          title={`Subject Requirements & Allocation — ${activeSection?.name ?? 'Section'}`}
+      <div className="grid gap-5 lg:grid-cols-3 items-start">
+        {allocationSummary && (
+          <div className="lg:col-span-2">
+            <Card
+              title={`Subject Requirements & Allocation — ${activeSection?.name ?? 'Section'}`}
           actions={
             <Badge tone={allocationSummary.percentageSatisfied === 100 ? 'green' : 'amber'}>
               {allocationSummary.percentageSatisfied === 100
@@ -1547,7 +1654,8 @@ export function TimetablePage() {
             )}
           </div>
         </Card>
-      )}
+          </div>
+        )}
 
       <Card title="Validation panel">
         {conflictsForSection.length === 0 ? (
@@ -1590,6 +1698,7 @@ export function TimetablePage() {
           </div>
         )}
       </Card>
+      </div>
 
       {editingEntry && (
         <EditModal
@@ -1863,31 +1972,40 @@ export function TimetablePage() {
         onClose={() => setShortcutsModalOpen(false)}
       />
 
-      {/* Floating Drag-and-Drop HUD */}
-      {isDragging && draggedEntry && (
+      {/* Floating Drag / Swap Status HUD */}
+      {(isDragging || swapMode) && draggedEntry && (
         <aside
           role="status"
           aria-live="polite"
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2.5 bg-[#121417]/95 dark:bg-[#1f1f23]/95 text-white backdrop-blur-md rounded-full shadow-2xl border border-white/20 text-xs animate-in fade-in zoom-in-95 pointer-events-none"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 whitespace-nowrap rounded-full px-4 py-2 text-xs shadow-xl border border-white/15 backdrop-blur-md"
+          style={{ backgroundColor: 'rgba(15, 23, 42, 0.92)', color: '#f8fafc' }}
         >
-          <span className="font-semibold text-emerald-400">
-            Moving: {draggedSubject?.code ?? 'Session'} ({draggedFaculty?.name ?? 'Faculty'})
+          <span className="font-semibold text-white">
+            {swapMode ? 'Swapping' : 'Moving'}: <span style={{ color: '#38bdf8' }}>{draggedSubject?.code ?? 'Session'}</span>
           </span>
-          <span className="h-3 w-px bg-white/20" />
-          <span className="flex items-center gap-1.5 text-emerald-300">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block animate-ping" />
-            Green = Valid Move
+          <span className="h-3.5 w-px bg-white/20" aria-hidden="true" />
+          {isDragging && (
+            <span className="flex items-center gap-1.5" style={{ color: '#6ee7b7' }}>
+              <span className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: '#10b981' }} />
+              Move
+            </span>
+          )}
+          <span className="flex items-center gap-1.5" style={{ color: '#7dd3fc' }}>
+            <span className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: '#0ea5e9' }} />
+            Swap
           </span>
-          <span className="h-3 w-px bg-white/20" />
-          <span className="flex items-center gap-1.5 text-sky-300">
-            <span className="w-2 h-2 rounded-full bg-sky-400 inline-block" />
-            Blue = Valid Swap
-          </span>
-          <span className="h-3 w-px bg-white/20" />
-          <span className="flex items-center gap-1.5 text-rose-300">
-            <span className="w-2 h-2 rounded-full bg-rose-400 inline-block" />
-            Red = Conflict
-          </span>
+          <span className="hidden sm:inline text-[#94a3b8]">Dimmed = Blocked</span>
+          <button
+            type="button"
+            onClick={() => {
+              draggedIdRef.current = null;
+              setIsDragging(false);
+              setSwapMode(false);
+            }}
+            className="ml-1 rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white/90 hover:bg-white/20 cursor-pointer transition-colors"
+          >
+            Cancel (Esc)
+          </button>
         </aside>
       )}
     </div>
